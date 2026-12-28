@@ -4,6 +4,7 @@
 #include "render.hpp"
 
 #include "helpers/batch.hpp"
+#include "helpers/vita_jobs.h"
 
 #include "gx/command_processor.hpp"
 #include "gx/fifo.hpp"
@@ -16,6 +17,8 @@
 #include <cstring>
 
 #include <psp2/kernel/threadmgr.h>
+
+void J3DPSCalcInverseTranspose(float (*src)[4], float (*dst)[3]);
 
 namespace vita {
 unsigned frameWaits = 0;
@@ -154,6 +157,78 @@ void startStream() {
 }
 }  // namespace
 
+// Matrices that a job writes into the stream
+namespace {
+struct MatrixChunk {
+    float base[12];
+    uint32_t count;
+    struct Item {
+        uint32_t offset;
+        const float (*matrix)[4];
+        uint16_t slot, flags;
+    } items[64];
+};
+MatrixChunk* sChunk = nullptr;  // Being filled
+const void* sChunkBase = nullptr;
+uint32_t sChunkStart[16];       // Where the first matrix of a chunk is, by the number of its job
+unsigned sOldestChunk = 0;      // All before are done
+
+uint8_t* putXf(uint8_t* out, uint32_t addr, const float* rows, uint32_t stride, uint32_t columns, bool zero) {
+    const uint32_t width = zero ? 4 : columns;
+    out[0] = 0x10;
+    out[1] = 0;
+    out[2] = width * 3 - 1;
+    out[3] = addr >> 8;
+    out[4] = addr;
+    out += 5;
+    for (int r = 0; r < 3; r++, rows += stride, out += width * 4) {
+        float32x4_t row = columns == 4 ? vld1q_f32(rows) : vcombine_f32(vld1_f32(rows), vld1_dup_f32(rows + 2));
+        if (zero) row = vsetq_lane_f32(0.f, row, 3);
+        const uint8x16_t bytes = vrev32q_u8(vreinterpretq_u8_f32(row));
+        if (width == 4) {
+            vst1q_u8(out, bytes);
+        } else {  // Not a byte more: what follows belongs to the game thread
+            vst1_u8(out, vget_low_u8(bytes));
+            const uint32_t last = vgetq_lane_u32(vreinterpretq_u32_u8(bytes), 2);
+            std::memcpy(out + 8, &last, 4);
+        }
+    }
+    return out;
+}
+
+void writeMatrices(void* data) {
+    const MatrixChunk& chunk = *static_cast<const MatrixChunk*>(data);
+    for (uint32_t i = 0; i < chunk.count; i++) {
+        const auto& item = chunk.items[i];
+        Mtx m;
+        MTXConcat(reinterpret_cast<const float(*)[4]>(chunk.base), item.matrix, m);
+        uint8_t* out = putXf(detail::sBufferData + item.offset, item.slot * 12, m[0], 4, 4, false);
+        float inverse[3][3];
+        const bool uniform = item.flags & vita::MatrixUniform;
+        if (!uniform) {
+            J3DPSCalcInverseTranspose(m, inverse);
+        }
+        const float* normal = uniform ? m[0] : inverse[0];
+        const uint32_t stride = uniform ? 4 : 3;
+        if (item.flags & vita::MatrixToTexture) {
+            out = putXf(out, (item.slot * 3 + 30) * 4, normal, stride, 3, true);
+        }
+        putXf(out, item.slot * 9 + 0x400, normal, stride, 3, false);
+    }
+}
+
+
+// Up to here everything is in the stream
+uint32_t completeSize() {
+    using namespace vita::jobs;
+    const unsigned next = counters[Matrices].submitted.load(std::memory_order_relaxed);
+    while (sOldestChunk != next && !busy(Matrices, sOldestChunk)) {
+        sOldestChunk++;
+    }
+    return sOldestChunk != next || sChunk ? sChunkStart[sOldestChunk % 16] : detail::sBufferSize;
+}
+}  // namespace
+
 ProcessingMode processing_mode() noexcept { return ProcessingMode::Thread; }
 
 void init() {
@@ -177,6 +252,7 @@ void begin_frame() noexcept { sFrameActive = true; }
 void end_frame() noexcept { sFrameActive = false; }
 
 void write_data_grow(const void* data, uint32_t length) {
+    vita::finishMatrices();
     const uint32_t needed = detail::sBufferSize + length;
     const uint32_t capacity = std::max(detail::sBufferCapacity + 1024 * 1024, needed);
     sceKernelLockLwMutex(&sBufferLock, 1, nullptr);
@@ -197,7 +273,11 @@ void publish() noexcept {
     if (!sFrameActive || detail::sInDisplayList || detail::sBufferSize == sPublishedSize) {
         return;
     }
-    sPublishedSize = detail::sBufferSize;
+    const uint32_t complete = completeSize();
+    if (complete == sPublishedSize) {
+        return;  // Later, with more
+    }
+    sPublishedSize = complete;
     sStreams[sWriting].published.store(sPublishedSize);
     wake();
 }
@@ -240,6 +320,7 @@ void drain() {
     if (detail::sBufferSize == 0) {
         return;
     }
+    vita::finishMatrices();
     sPublishedSize = detail::sBufferSize;
     sStreams[sWriting].published.store(sPublishedSize);
     waitIdle();
@@ -252,6 +333,7 @@ void drain() {
 const uint8_t* get_buffer_data() { return detail::sBufferData; }
 uint32_t get_buffer_size() { return detail::sBufferSize; }
 void clear_buffer() {
+    vita::finishMatrices();
     waitIdle();
     sStreams[sWriting].processed.store(0);
     sStreams[sWriting].published.store(0);
@@ -260,6 +342,48 @@ void clear_buffer() {
 }  // namespace aurora::gx::fifo
 
 namespace vita {
+bool matrixBaseChanged = true;
+
+bool queueMatrix(const float (*base)[4], const float (*matrix)[4], unsigned slot, unsigned flags) {
+    using namespace aurora::gx::fifo;
+    const uint32_t size = 5 + 48 + (flags & MatrixToTexture ? 5 + 48 : 0) + 5 + 36;
+    if (detail::sInDisplayList || detail::sBufferCapacity - detail::sBufferSize < size) {
+        return false;
+    }
+    const bool sameBase = !matrixBaseChanged && base == sChunkBase;
+    if (sChunk && (sChunk->count == std::size(sChunk->items) ||
+                   (!sameBase && std::memcmp(sChunk->base, base, sizeof(sChunk->base)) != 0))) {
+        sChunk = nullptr;
+        jobs::submit(jobs::Matrices, writeMatrices);
+    }
+    if (!sChunk) {
+        sChunk = static_cast<MatrixChunk*>(jobs::prepare(jobs::Matrices, sizeof(MatrixChunk), nullptr));
+        if (!sChunk) {
+            return false;
+        }
+        sChunkStart[jobs::counters[jobs::Matrices].submitted.load(std::memory_order_relaxed) % 16] = detail::sBufferSize;
+        std::memcpy(sChunk->base, base, sizeof(sChunk->base));
+        sChunk->count = 0;
+    }
+    sChunkBase = base;
+    matrixBaseChanged = false;
+    sChunk->items[sChunk->count++] = {detail::sBufferSize, matrix, static_cast<uint16_t>(slot), static_cast<uint16_t>(flags)};
+    detail::sBufferSize += size;
+    return true;
+}
+
+void finishMatrices() {
+    using namespace aurora::gx::fifo;
+    if (sceKernelGetThreadId() != sGameThread) {
+        return;
+    }
+    if (sChunk) {
+        sChunk = nullptr;
+        jobs::submit(jobs::Matrices, writeMatrices);
+    }
+    jobs::wait(jobs::Matrices);
+}
+
 void onGl(Task task, bool wait) {
     using namespace aurora::gx::fifo;
     waitIdle();
@@ -272,6 +396,7 @@ void onGl(Task task, bool wait) {
 
 void endStream(Task task) {
     using namespace aurora::gx::fifo;
+    finishMatrices();
     Stream& stream = sStreams[sWriting];
     stream.published.store(aurora::gx::fifo::detail::sBufferSize);
     stream.endTask = task;

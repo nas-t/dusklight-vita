@@ -8,10 +8,11 @@
 namespace vita::jobs {
 Counters counters[GroupCount];
 bool enabled = true;
+unsigned disabled = 0;
 
 namespace {
 constexpr unsigned kSlots = 16;
-constexpr unsigned kSizes[GroupCount] = {6 * 1024, 512};
+constexpr unsigned kSizes[GroupCount] = {6 * 1024, 512, 16, 1024};
 
 struct Slot {
     void* data = nullptr;
@@ -40,7 +41,7 @@ bool runOne(Group group) {
 
 int worker(SceSize, void*) {
     for (;;) {
-        if (runOne(Envelopes) || runOne(Shadows)) {
+        if (runOne(Envelopes) || runOne(Shadows) || runOne(Matrices) || runOne(Collision)) {
             continue;
         }
         sSleeping.store(true);
@@ -73,7 +74,7 @@ void start() {
 }  // namespace
 
 void* prepare(Group group, unsigned size, const void* owner) {
-    if (!enabled || size > kSizes[group]) {
+    if (!enabled || (disabled >> group & 1) || size > kSizes[group]) {
         wait(group);  // An older one for the same owner may be on its way
         return nullptr;
     }
@@ -86,7 +87,7 @@ void* prepare(Group group, unsigned size, const void* owner) {
     Slot& slot = sSlots[group][counters[group].submitted.load() % kSlots];
     bool again = slot.busy.load(std::memory_order_acquire);
     for (auto& other : sSlots[group]) {
-        again |= other.owner == owner && other.busy.load(std::memory_order_acquire);
+        again |= owner && other.owner == owner && other.busy.load(std::memory_order_acquire);
     }
     if (again) {
         finish(group);
@@ -105,6 +106,10 @@ void submit(Group group, Function function) {
     }
 }
 
+bool busy(Group group, unsigned number) {
+    return sSlots[group][number % kSlots].busy.load(std::memory_order_acquire);
+}
+
 void finish(Group group) {
     if (sceKernelGetThreadId() != sGameThread) {
         return;
@@ -117,6 +122,7 @@ void finish(Group group) {
 }
 
 void waitAll() {
+    finishMatrices();
     for (int g = 0; g < GroupCount; g++) {
         wait(static_cast<Group>(g));
     }

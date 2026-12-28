@@ -456,6 +456,9 @@ void J3DModel::update() {
 }
 
 void J3DModel::calc() {
+#ifdef __vita__
+    vita::finishMatrices();  // They read the matrices of the last calculation
+#endif
     j3dSys.setModel(this);
 
     if (checkFlag(J3DMdlFlag_SkinPosCpu)) {

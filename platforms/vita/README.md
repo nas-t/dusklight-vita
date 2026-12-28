@@ -31,7 +31,7 @@ Changes to the game itself are inside `#ifdef __vita__`.
 `DUSK_VITA_PGO=generate` builds a version that counts on the Vita which code runs. The compiler uses the counts from `../counts`
 (`DUSK_VITA_COUNTS`) in later builds. They are not part of the repository, and without them the game is slower.
 
-These steps were not tried on a fresh checkout yet.
+The steps built without errors on a fresh clone (2026-12-28, with dependencies that were already there).
 
 ## Running
 

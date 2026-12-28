@@ -41,6 +41,9 @@ public:
     void ChkAtTg();
     bool ChkNoHitCo(cCcD_Obj*, cCcD_Obj*);
     void ChkCo();
+#ifdef __vita__
+    static void FinishCo();  // ChkCo() only hands out the search for hits
+#endif
     virtual void CalcTgPlusDmg(cCcD_Obj*, cCcD_Obj*, cCcD_Stts*, cCcD_Stts*);
     void SetAtTgCommonHitInf(cCcD_Obj*, cCcD_Obj*, cXyz*);
     void SetCoCommonHitInf(cCcD_Obj*, cXyz*, cCcD_Obj*, cXyz*, f32);

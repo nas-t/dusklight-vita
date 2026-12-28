@@ -7,6 +7,9 @@
 #include "JSystem/J3DGraphBase/J3DSys.h"
 #include "JSystem/J3DGraphBase/J3DTexture.h"
 
+#ifdef __vita__
+#include "helpers/vita_jobs.h"
+#endif
 #if TARGET_PC
 #include "dusk/interp/frame_interpolation.h"
 #endif
@@ -303,6 +306,14 @@ void J3DDifferedTexMtx::loadExecute(f32 const (*param_0)[4]) {
 }
 
 void J3DShapeMtxConcatView::loadMtxConcatView_PNGP(int slot, u16 drw) const {
+#ifdef __vita__
+    if (J3DDifferedTexMtx::sTexGenBlock == NULL && !sNBTFlag &&
+        vita::queueMatrix(*j3dSys.getShapePacket()->getBaseMtxPtr(), j3dSys.getModelDrawMtx(drw), slot,
+                          (sCurrentScaleFlag[drw] == 1 ? vita::MatrixUniform : 0) |
+                              (sTexMtxLoadType == 0x2000 ? vita::MatrixToTexture : 0))) {
+        return;
+    }
+#endif
     Mtx m;
     J3DFrameInterpConcat(*j3dSys.getShapePacket()->getBaseMtxPtr(), j3dSys.getModelDrawMtx(drw), m);
     J3DDifferedTexMtx::load(m);
@@ -365,6 +376,9 @@ void J3DShapeMtx::calcNBTScale(Vec const& param_0, Mtx33* param_1, Mtx33* param_
 }
 
 void J3DShapeMtxConcatView::load() const {
+#ifdef __vita__
+    vita::matrixBaseChanged = true;
+#endif
     sMtxPtrTbl[0] = j3dSys.getModel()->getMtxBuffer()->getUserAnmMtx(0);
     sMtxPtrTbl[1] = j3dSys.getModel()->getWeightAnmMtx(0);
     J3DShapeMtxConcatView_LoadFunc func = sMtxLoadPipeline[sCurrentPipeline];
@@ -434,6 +448,9 @@ void J3DShapeMtxMultiConcatView::load() const {
         0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
     };
 
+#ifdef __vita__
+    vita::matrixBaseChanged = true;
+#endif
     sMtxPtrTbl[0] = j3dSys.getModel()->getMtxBuffer()->getUserAnmMtx(0);
     sMtxPtrTbl[1] = j3dSys.getModel()->getWeightAnmMtx(0);
 

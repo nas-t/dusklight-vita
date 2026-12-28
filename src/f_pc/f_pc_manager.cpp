@@ -5,6 +5,7 @@
 
 #include "f_pc/f_pc_manager.h"
 #include "helpers/vita_jobs.h"
+#include "SSystem/SComponent/c_cc_s.h"
 #include "SSystem/SComponent/c_API_graphic.h"
 #include "SSystem/SComponent/c_lib.h"
 #include "Z2AudioLib/Z2SoundMgr.h"
@@ -94,6 +95,7 @@ void fpcM_Management(fpcM_ManagementFunc i_preExecuteFn, fpcM_ManagementFunc i_p
 
 #ifdef __vita__
             vita::jobs::waitAll();  // From here on the things they read may change
+            cCcS::FinishCo();
 #endif
             if (!dPa_control_c::isStatus(1)) {
                 fpcDt_Handler();

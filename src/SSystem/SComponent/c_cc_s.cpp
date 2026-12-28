@@ -206,48 +206,143 @@ bool cCcS::ChkNoHitCo(cCcD_Obj* pco1_obj, cCcD_Obj* pco2_obj) {
     }
 }
 
+#ifdef __vita__
+#include "helpers/vita_jobs.h"
+
+namespace {
+// What the tests before the shapes need, side by side: most pairs end there
+struct CoEntry {
+    u32 x, y, z, group, against;
+    fopAc_ac_c* actor;
+    bool sameActorHit;
+    cCcD_Obj* obj;
+};
+struct CoHit {
+    u16 a, b;
+    f32 length;
+};
+// Some rows of the table of pairs. A job looks for the hits and changes nothing in the objects.
+struct CoShare {
+    int first, end, count;
+    int next;  // Rows from here on had no room for their hits
+    int hits;
+    CoHit hit[256];
+};
+constexpr int CO_SHARES = 4;
+CoEntry sCoEntries[0x100];
+CoShare sCoShare[CO_SHARES];
+int sCoShares = 0;
+cCcS* sCoOwner = NULL;
+
+template <typename F>
+void forCoHits(int i, int count, F&& hit) {
+    const CoEntry a = sCoEntries[i];
+    const cCcD_ShapeAttr* shape = a.obj->GetShapeAttr();
+    for (int k = i + 1; k < count; k++) {
+        const CoEntry& b = sCoEntries[k];
+        if (!(a.group & b.against) || !(a.against & b.group) || !(a.x & b.x) || !(a.z & b.z) || !(a.y & b.y)) {
+            continue;
+        }
+        if (a.actor != NULL && a.actor == b.actor && !a.sameActorHit && !b.sameActorHit) {
+            continue;
+        }
+        f32 length;
+        if (shape->CrossCo(*b.obj->GetShapeAttr(), &length)) {
+            hit(k, length);
+        }
+    }
+}
+
+void findCoHits(CoShare& share) {
+    int hits = 0;
+    for (int i = share.first; i < share.end; i++) {
+        const int before = hits;
+        forCoHits(i, share.count, [&](int k, f32 length) {
+            if (hits < (int)ARRAY_SIZEU(share.hit)) {
+                share.hit[hits] = {(u16)i, (u16)k, length};
+            }
+            hits++;
+        });
+        if (hits > (int)ARRAY_SIZEU(share.hit)) {
+            share.next = i;
+            hits = before;
+            break;
+        }
+    }
+    share.hits = hits;
+}
+}  // namespace
+
+// Tells the objects about the hits, in the order of the original, before anything asks for them
+void cCcS::FinishCo() {
+    cCcS* const self = sCoOwner;
+    if (self == NULL) {
+        return;
+    }
+    sCoOwner = NULL;
+    vita::jobs::wait(vita::jobs::Collision);
+    const auto apply = [self](int i, int k, f32 length) {
+        cCcD_Obj* a = sCoEntries[i].obj;
+        cCcD_Obj* b = sCoEntries[k].obj;
+        if (!self->ChkNoHitGCo(a, b)) {
+            self->SetCoCommonHitInf(a, &a->GetShapeAttr()->GetCoCP(), b, &b->GetShapeAttr()->GetCoCP(), length);
+        }
+    };
+    for (int s = 0; s < sCoShares; s++) {
+        const CoShare& share = sCoShare[s];
+        for (int h = 0; h < share.hits; h++) {
+            apply(share.hit[h].a, share.hit[h].b, share.hit[h].length);
+        }
+        for (int i = share.next; i < share.end; i++) {
+            forCoHits(i, share.count, [&](int k, f32 length) { apply(i, k, length); });
+        }
+    }
+}
+#endif
+
 void cCcS::ChkCo() {
+#ifdef __vita__
+    FinishCo();
+#endif
     ClrCoHitInf();
     if (mObjCoCount <= 1)
         return;
 
 #ifdef __vita__
-    // What the tests before the shapes need, side by side: most pairs end there
-    struct Entry {
-        u32 x, y, z, group, against;
-        fopAc_ac_c* actor;
-        bool sameActorHit;
-        cCcD_Obj* obj;
-    };
-    static Entry entries[ARRAY_SIZEU(mpObjCo)];
     int count = 0;
     for (int i = 0; i < mObjCoCount; i++) {
         cCcD_Obj* obj = mpObjCo[i];
         if (obj != NULL && obj->ChkCoSet()) {
             const cCcD_DivideInfo& area = obj->GetDivideInfo();
-            entries[count++] = {area.x(), area.y(), area.z(), obj->GetCoIGrp(), obj->GetCoVsGrp() >> 3,
-                                obj->GetAc(), obj->ChkCoSameActorHit() != 0, obj};
+            sCoEntries[count++] = {area.x(), area.y(), area.z(), obj->GetCoIGrp(), obj->GetCoVsGrp() >> 3,
+                                   obj->GetAc(), obj->ChkCoSameActorHit() != 0, obj};
         }
     }
-    for (int i = 0; i < count - 1; i++) {
-        const Entry a = entries[i];
-        cCcD_ShapeAttr* shape = a.obj->GetShapeAttr();
-        for (const Entry* b = &entries[i + 1]; b < entries + count; b++) {
-            if (!(a.group & b->against) || !(a.against & b->group) || !(a.x & b->x) || !(a.z & b->z) || !(a.y & b->y)) {
-                continue;
-            }
-            if (a.actor != NULL && a.actor == b->actor && !a.sameActorHit && !b->sameActorHit) {
-                continue;
-            }
-            if (ChkNoHitGCo(a.obj, b->obj)) {
-                continue;
-            }
-            cCcD_ShapeAttr* other = b->obj->GetShapeAttr();
-            f32 cross_len;
-            if (shape->CrossCo(*other, &cross_len)) {
-                SetCoCommonHitInf(a.obj, &shape->GetCoCP(), b->obj, &other->GetCoCP(), cross_len);
-            }
+    // The first rows have more pairs: shares of about the same size
+    const int pairs = count * (count - 1) / 2;
+    const int shares = pairs > 200 ? CO_SHARES : 1;
+    sCoShares = 0;
+    for (int i = 0, first = 0, done = 0; i < count - 1; i++) {
+        done += count - 1 - i;
+        if (done * shares < pairs * (sCoShares + 1)) {
+            continue;
         }
+        CoShare& share = sCoShare[sCoShares++];
+        share.first = first;
+        share.end = first = i + 1;
+        share.count = count;
+        share.hits = 0;
+        share.next = share.end;
+        if (void* data = vita::jobs::prepare(vita::jobs::Collision, sizeof(CoShare*), &share)) {
+            *(CoShare**)data = &share;
+            vita::jobs::submit(vita::jobs::Collision, [](void* data) { findCoHits(**(CoShare**)data); });
+        } else {
+            findCoHits(share);
+        }
+    }
+    sCoOwner = this;
+    if (!vita::jobs::enabled) {
+        FinishCo();
     }
     return;
 #endif

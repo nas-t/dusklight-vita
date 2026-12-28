@@ -107,7 +107,7 @@ void readArguments() {
         else if (name == "clock") vita::options.clock = number;
         else if (name == "vsc") vita::options.vsc = number;
         else if (name == "trace") vita::options.trace = number, vita::detailTimes = number != 0;
-        else if (name == "jobs") vita::jobs::enabled = number & 1, skipDiscarded = number & 2;
+        else if (name == "jobs") vita::jobs::enabled = number & 1, skipDiscarded = number & 2, vita::jobs::disabled = number >> 2;
         else if (name == "log") vita::logLevel(number);
         else if (name == "iso") isoPath = value;
         else if (name == "develop") mDoMain::developmentMode = number, dusk::OSReportReallyForceEnable = number != 0;

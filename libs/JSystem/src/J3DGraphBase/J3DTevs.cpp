@@ -16,6 +16,44 @@ static void J3DGDLoadPostTexMtxImm(f32 (*)[4], u32);
 
 void J3DLightObj::load(u32 lightIdx) const {
     GDOverflowCheck(0x48);
+#ifdef __vita__
+    // The whole light with one command, as long as the four below. Most materials get the same lights as the one before.
+    static struct {
+        J3DLightInfo info;
+        u8 commands[0x48];
+        bool known;
+    } last[8];
+    auto& l = last[lightIdx];
+    if (!l.known || __builtin_memcmp(&l.info, &mInfo, sizeof(mInfo)) != 0) {
+        __builtin_memcpy(&l.info, &mInfo, sizeof(mInfo));
+        l.known = true;
+        const f32 values[] = {mInfo.mCosAtten.x, mInfo.mCosAtten.y, mInfo.mCosAtten.z, mInfo.mDistAtten.x, mInfo.mDistAtten.y,
+                              mInfo.mDistAtten.z, mInfo.mLightPosition.x, mInfo.mLightPosition.y, mInfo.mLightPosition.z,
+                              mInfo.mLightDirection.x, mInfo.mLightDirection.y, mInfo.mLightDirection.z};
+        u8* p = l.commands;
+        __builtin_memset(p, 0, sizeof(l.commands));  // Ends with three GX_NOP
+        const u16 address = 0x600 + lightIdx * 0x10;
+        p[0] = GX_LOAD_XF_REG;
+        p[2] = 15;
+        p[3] = address >> 8;
+        p[4] = address & 0xff;
+        p += 5 + 12;
+        *p++ = mInfo.mColor.r;
+        *p++ = mInfo.mColor.g;
+        *p++ = mInfo.mColor.b;
+        *p++ = mInfo.mColor.a;
+        for (const f32 value : values) {
+            u32 bits;
+            __builtin_memcpy(&bits, &value, 4);
+            bits = __builtin_bswap32(bits);
+            __builtin_memcpy(p, &bits, 4);
+            p += 4;
+        }
+    }
+    __builtin_memcpy(__GDCurrentDL->ptr, l.commands, sizeof(l.commands));
+    __GDCurrentDL->ptr += sizeof(l.commands);
+    return;
+#endif
     J3DGDSetLightPos(GXLightID(1 << lightIdx), mInfo.mLightPosition.x, mInfo.mLightPosition.y, mInfo.mLightPosition.z);
     J3DGDSetLightAttn(GXLightID(1 << lightIdx), mInfo.mCosAtten.x, mInfo.mCosAtten.y, mInfo.mCosAtten.z, mInfo.mDistAtten.x, mInfo.mDistAtten.y, mInfo.mDistAtten.z);
     J3DGDSetLightColor(GXLightID(1 << lightIdx), mInfo.mColor);

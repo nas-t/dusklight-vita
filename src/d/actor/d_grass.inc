@@ -618,6 +618,10 @@ static MtxP get_model_mtx(Mtx modelMtx, Mtx storage) {
 
 static void transform_positions(
     const batch::LeafTemplate& tpl, const Vec* posArray, const Mtx mtx, Vec* xfPos) {
+#ifdef __vita__
+    vitaTransform(tpl, posArray, mtx, xfPos);
+    return;
+#endif
     for (u32 i = 0; i < tpl.posRefCount; i++) {
         const u8 idx = tpl.posRefs[i];
         MTXMultVec(mtx, &posArray[idx], &xfPos[idx]);
@@ -693,8 +697,35 @@ static GXColor blade_amb_color(const dGrass_data_c* blade, const dKy_tevstr_c* t
     return amb;
 }
 
+#ifndef LEAF_CORNERS
+#ifdef __vita__
+#define LEAF_CORNERS(tpl) (tpl).uniqueCount
+#define LEAVES_BEGIN(tpl) vitaBeginLeaves(tpl)
+#define LEAVES_END() vitaEndLeaves()
+#else
+#define LEAF_CORNERS(tpl) (tpl).vtxCount
+#define LEAVES_BEGIN(tpl)
+#define LEAVES_END()
+#endif
+#endif
+
 static void blade_emit(const batch::LeafTemplate& tpl, const Vec* xformedPos,
                              const GXColor* colors, GXColor amb) {
+#ifdef __vita__
+    // One block instead of nine writes for every vertex
+    u8* out = vitaReserveFifo(tpl.uniqueCount * 18);
+    for (u32 i = 0; i < tpl.uniqueCount; i++, out += 18) {
+        const batch::LeafTemplate::Vtx& v = tpl.unique[i];
+        vitaPutPosition(out, xformedPos[v.pos]);
+        out[12] = v.nrm;
+        out[13] = amb.r;
+        out[14] = amb.g;
+        out[15] = amb.b;
+        out[16] = colors[v.clr].a;
+        out[17] = v.tex;
+    }
+    return;
+#endif
     for (u32 i = 0; i < tpl.vtxCount; i++) {
         const batch::LeafTemplate::Vtx& v = tpl.vtx[i];
         const Vec& p = xformedPos[v.pos];
@@ -889,11 +920,12 @@ void dGrass_packet_c::draw() {
                                   GX_DF_CLAMP, GX_AF_SPOT);
                     reg1.a = cut ? 0 : shine;
                     GFSetTevColorS10(GX_TEVREG1, reg1);
+                    LEAVES_BEGIN(tpl);
                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
                     open = true;
                 }
 
-                split_batch(emitted, tpl.vtxCount);
+                split_batch(emitted, LEAF_CORNERS(tpl));
 
                 Mtx interpMtx;
                 MtxP mtx = get_model_mtx(blade->m_modelMtx, interpMtx);
@@ -902,6 +934,7 @@ void dGrass_packet_c::draw() {
             }
             if (open) {
                 GXEnd();
+                LEAVES_END();
             }
         }
 

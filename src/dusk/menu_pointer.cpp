@@ -4,7 +4,9 @@
 #include "dusk/settings.h"
 #include "m_Do/m_Do_graphic.h"
 
+#if !TARGET_VITA
 #include <aurora/rmlui.hpp>
+#endif
 #include <dolphin/pad.h>
 
 #include <algorithm>
@@ -130,12 +132,16 @@ void suppress_pad_for_mouse_button(s32 button, bool held) noexcept {
 }
 
 f32 tap_move_threshold() noexcept {
+#if TARGET_VITA
+    return kTapMoveThresholdDp;
+#else
     auto* context = aurora::rmlui::get_context();
     if (context == nullptr) {
         return kTapMoveThresholdDp;
     }
 
     return kTapMoveThresholdDp * std::max(context->GetDensityIndependentPixelRatio(), 1.0f);
+#endif
 }
 
 void update_gesture_movement(f32 x, f32 y) noexcept {
@@ -161,6 +167,7 @@ void clear_click_state() noexcept {
 }
 
 void set_position_from_rml(f32 x, f32 y) noexcept {
+#if !TARGET_VITA
     auto* context = aurora::rmlui::get_context();
     if (context == nullptr) {
         return;
@@ -173,6 +180,7 @@ void set_position_from_rml(f32 x, f32 y) noexcept {
     s_state.x = mDoGph_gInf_c::getMinXF() + x / width * mDoGph_gInf_c::getWidthF();
     s_state.y = mDoGph_gInf_c::getMinYF() + y / height * mDoGph_gInf_c::getHeightF();
     s_state.valid = true;
+#endif
 }
 
 void clear_input_state() noexcept {

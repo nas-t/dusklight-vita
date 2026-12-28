@@ -1,4 +1,5 @@
 #include "d/dolzel.h" // IWYU pragma: keep
+#include "helpers/vita_jobs.h"
 
 #include "JSystem/J2DGraph/J2DAnimation.h"
 #include "JSystem/J2DGraph/J2DGrafContext.h"
@@ -1043,6 +1044,9 @@ int dDlst_shadowPoly_c::set(cBgD_Vtx_t* i_vtx, u16 param_1, u16 param_2, u16 par
 
 
 void dDlst_shadowPoly_c::draw() {
+#ifdef __vita__
+    vita::jobs::wait(vita::jobs::Shadows);
+#endif
 #if TARGET_PC
     if (mCount == 0)
         return;
@@ -1173,6 +1177,27 @@ static int psdRealCallBack(cBgS_ShdwDraw* param_0, cBgD_Vtx_t* param_1, int para
     return 1;
 }
 
+#ifdef __vita__
+// The first two tests of psdRealCallBack
+static bool psdRealWants(cBgS_ShdwDraw* param_0, const cM3dGPla& plane) {
+    ShdwDrawPoly_c* shdwDrawPoly = (ShdwDrawPoly_c*)param_0;
+    const cXyz* normal = plane.GetNP();
+    const cXyz* light = shdwDrawPoly->getLightVec();
+    if (!(light->x * normal->x + light->y * normal->y + light->z * normal->z < -0.2f)) {
+        return false;
+    }
+    const cXyz* center = shdwDrawPoly->getCenter();
+    return normal->x * center->x + normal->y * center->y + normal->z * center->z + plane.GetD() > -90.f;
+}
+#endif
+
+#ifdef __vita__
+struct ShadowJob {
+    cXyz center, light;
+    ShdwDrawPoly_c draw;
+};
+#endif
+
 static BOOL realPolygonCheck(cXyz* param_0, f32 param_1, f32 param_2, cXyz* param_3,
                                  dDlst_shadowPoly_c* param_4) {
     ShdwDrawPoly_c shdwDrawPoly;
@@ -1209,9 +1234,25 @@ static BOOL realPolygonCheck(cXyz* param_0, f32 param_1, f32 param_2, cXyz* para
     }
     shdwDrawPoly.Set(local_8c, local_98);
     shdwDrawPoly.SetCallback(psdRealCallBack);
+#ifdef __vita__
+    shdwDrawPoly.mWants = psdRealWants;
+#endif
     shdwDrawPoly.setCenter(param_0);
     shdwDrawPoly.setLightVec(param_3);
     shdwDrawPoly.setPoly(param_4);
+#ifdef __vita__
+    if (vita::drawDiscarded) {
+        return TRUE;
+    }
+    // Nothing changes the ground until the painter needs this
+    if (void* data = vita::jobs::prepare(vita::jobs::Shadows, sizeof(ShadowJob), param_4)) {
+        ShadowJob* job = new (data) ShadowJob{*param_0, *param_3, shdwDrawPoly};
+        job->draw.setCenter(&job->center);
+        job->draw.setLightVec(&job->light);
+        vita::jobs::submit(vita::jobs::Shadows, [](void* data) { dComIfG_Bgsp().ShdwDraw(&((ShadowJob*)data)->draw); });
+        return TRUE;
+    }
+#endif
     dComIfG_Bgsp().ShdwDraw(&shdwDrawPoly);
     return TRUE;
 }
@@ -1249,6 +1290,12 @@ static void setkankyoShadow(dKy_tevstr_c* param_0, f32* param_1) {
 
 u8 dDlst_shadowReal_c::setShadowRealMtx(cXyz* param_0, cXyz* param_1, f32 param_2, f32 param_3,
                                             f32 param_4, dKy_tevstr_c* param_5) {
+#ifdef __vita__
+    if (mShadowRealPoly.mPending) {  // Used for another one before the painter came
+        vita::jobs::wait(vita::jobs::Shadows);
+    }
+    mShadowRealPoly.mPending = true;
+#endif
     mShadowRealPoly.reset();
     setkankyoShadow(param_5, &param_4);
     int r29 = g_envHIO.mOther.mShadowDensity * param_4;
@@ -1527,6 +1574,12 @@ void dDlst_shadowControl_c::init() {
 
 
 void dDlst_shadowControl_c::reset() {
+#ifdef __vita__
+    vita::jobs::wait(vita::jobs::Shadows);
+    for (auto& real : mReal) {
+        real.mShadowRealPoly.mPending = false;
+    }
+#endif
     dDlst_shadowReal_c* shadowReal = mReal;
 
     for (int i = 0; i < 8; i++) {
@@ -1545,6 +1598,9 @@ void dDlst_shadowControl_c::reset() {
 }
 
 void dDlst_shadowControl_c::imageDraw(Mtx param_0) {
+#ifdef __vita__
+    vita::jobs::wait(vita::jobs::Shadows);
+#endif
     ATTRIBUTE_ALIGN(32) static u8 l_matDL[] = {
         0x10, 0x00, 0x00, 0x10, 0x0E, 0x00, 0x00, 0x04, 0x00, 0x10, 0x00, 0x00, 0x10, 0x10,
         0x00, 0x00, 0x04, 0x00, 0x61, 0x28, 0x38, 0x00, 0x00, 0x61, 0xC0, 0x08, 0xFF, 0xF2,

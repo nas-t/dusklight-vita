@@ -9,11 +9,23 @@ inline void J3DGDWrite_u8(u8 data) {
 }
 
 inline void J3DGDWrite_u16(u16 data) {
+#ifdef __vita__
+    data = __builtin_bswap16(data);
+    __builtin_memcpy(__GDCurrentDL->ptr, &data, 2);
+    __GDCurrentDL->ptr += 2;
+    return;
+#endif
     __GDWrite((u8)((data >> 8)));
     __GDWrite((u8)((data >> 0) & 0xFF));
 }
 
 inline void J3DGDWrite_u32(u32 data) {
+#ifdef __vita__
+    data = __builtin_bswap32(data);
+    __builtin_memcpy(__GDCurrentDL->ptr, &data, 4);
+    __GDCurrentDL->ptr += 4;
+    return;
+#endif
     __GDWrite((u8)((data >> 24) & 0xFF));
     __GDWrite((u8)((data >> 16) & 0xFF));
     __GDWrite((u8)((data >> 8) & 0xFF));

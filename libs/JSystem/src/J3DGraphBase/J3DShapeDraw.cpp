@@ -171,9 +171,17 @@ J3DShapeDraw::J3DShapeDraw(
 }
 #endif
 
+#ifdef __vita__
+extern "C" void VitaCallStaticList(const void* data, u32 size);
+#endif
+
 void J3DShapeDraw::draw() const {
     ZoneScoped;
+#ifdef __vita__
+    VitaCallStaticList(mDisplayList, mDisplayListSize);
+#else
     GXCallDisplayList(mDisplayList, mDisplayListSize);
+#endif
 }
 
 J3DShapeDraw::~J3DShapeDraw() {}

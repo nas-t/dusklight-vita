@@ -4,6 +4,7 @@
  */
 
 #include "d/dolzel.h" // IWYU pragma: keep
+#include "helpers/vita_jobs.h"
 
 #include <gf/GFPixel.h>
 #include <gx.h>
@@ -342,6 +343,12 @@ static void mDoExt_modelDiff(J3DModel* i_model) {
 
 void mDoExt_modelUpdate(J3DModel* i_model) {
     modelMtxErrorCheck(i_model);
+#ifdef __vita__
+    if (vita::drawDiscarded) {
+        i_model->calc();  // The actor may use the joints
+        return;
+    }
+#endif
 
     J3DModelData* model_data = i_model->getModelData();
 
@@ -360,6 +367,12 @@ void mDoExt_modelUpdate(J3DModel* i_model) {
 
 void mDoExt_modelUpdateDL(J3DModel* i_model) {
     modelMtxErrorCheck(i_model);
+#ifdef __vita__
+    if (vita::drawDiscarded) {
+        i_model->calc();  // The actor may use the joints
+        return;
+    }
+#endif
 
     J3DModelData* model_data = i_model->getModelData();
 
@@ -378,6 +391,11 @@ void mDoExt_modelUpdateDL(J3DModel* i_model) {
 }
 
 void mDoExt_modelEntryDL(J3DModel* i_model) {
+#ifdef __vita__
+    if (vita::drawDiscarded) {
+        return;
+    }
+#endif
 #if TARGET_PC
     if (!dusk::game_clock::is_sim_frame()) {
         // FRAME INTERP NOTE: This fixes issue #355 where some lights would flicker.

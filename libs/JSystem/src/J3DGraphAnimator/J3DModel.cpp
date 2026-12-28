@@ -500,7 +500,7 @@ void J3DModel::calc() {
         mCalcCallBack(this, 0);
     }
 
-#if TARGET_PC
+#if TARGET_PC && !defined(__vita__)  // Nothing records there
     dusk::interp::vertex::capture(&mVertexBuffer, mDeformData);
 
     for (u16 i = 0; i < mModelData->getJointNum(); ++i) {

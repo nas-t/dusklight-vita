@@ -41,7 +41,11 @@ void daAlink_c::setOriginalHeap(JKRExpHeap** i_ppheap, u32 i_size) {
         u32 var_r28 = 0x10;
         u32 size = ROUND(i_size, 16);
 #if TARGET_PC
+#ifdef __vita__
+        size *= 2; // No mods here
+#else
         size *= 20; // Increase Link's heap size to prevent mods from crashing with higher-quality models.
+#endif
 #endif
         JKRHeap* parent = mDoExt_getGameHeap();
 

@@ -28,7 +28,11 @@ bool s_previousTimeStopped = false;
 constexpr game_clock::duration kSimPeriodDuration =
     std::chrono::duration_cast<game_clock::duration>(std::chrono::duration<float>(kSimPeriod));
 constexpr native_clock::duration kAbnormalGapResetThreshold = std::chrono::milliseconds(250);
+#ifdef __vita__
+constexpr int kMaxSimTicksPerFrame = 2;
+#else
 constexpr int kMaxSimTicksPerFrame = static_cast<int>(aurora::time::kMaximumTimeScale) * 4;
+#endif
 
 float ui_dt() {
     if (s_simTickActive) {
@@ -87,7 +91,11 @@ const FrameTiming& advance() {
     const float timeScale = aurora::time::scale();
     const bool interpolating =
         getSettings().game.enableFrameInterpolation.getValue() != FrameInterpMode::Off;
+#ifdef __vita__  // Drawing can take longer than a step of the game
+    const bool separatePresentation = true;
+#else
     const bool separatePresentation = interpolating || timeScale != 1.0f;
+#endif
     out.interpolating = interpolating;
     out.separatePresentation = separatePresentation;
 

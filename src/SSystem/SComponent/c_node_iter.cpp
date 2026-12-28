@@ -12,6 +12,7 @@ int cNdIt_Method(node_class* node, cNdIt_MethodFunc method, void* data) {
     node_class* pNext = NODE_GET_NEXT(node);
 
     while (node) {
+        __builtin_prefetch(pNext);
         if (!method(node, data))
             ret = 0;
         node = pNext;
@@ -25,6 +26,7 @@ void* cNdIt_Judge(node_class* node, cNdIt_JudgeFunc judge, void* data) {
     node_class* pNext = NODE_GET_NEXT(node);
 
     while (node) {
+        __builtin_prefetch(pNext);
         void* ret = judge(node, data);
         if (ret != NULL)
             return ret;

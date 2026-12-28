@@ -10,7 +10,17 @@
 #include "dusk/logging.h"
 
 s16 cM_rad2s(f32 rad) {
+#ifdef __vita__
+    s32 s;
+    if (fabsf(rad) < 1000000.0f) {
+        const f64 turns = rad * (1.0 / (2 * M_PI));
+        s = (turns - (s32)turns) * 65536.0;
+    } else {
+        s = (std::fmod(rad, 2 * M_PI) * (0x8000 / M_PI));
+    }
+#else
     s32 s = (std::fmod(rad, 2 * M_PI) * (0x8000 / M_PI));
+#endif
     if (s < -0x8000) {
         s += 0x10000;
     } else if (s > 0x7FFF) {
@@ -192,7 +202,11 @@ f32 cM_rnd() {
     r2 = (r2 * 170) % 30323;
 
     f32 var_f31 = r0 / 30269.0f + r1 / 30307.0f + r2 / 30323.0f;
+#ifdef __vita__
+    return var_f31 - (s32)var_f31;  // Never negative and below 3
+#else
     return fabsf(fmodf(var_f31, 1.0));
+#endif
 }
 
 /**
@@ -231,7 +245,11 @@ f32 cM_rnd2() {
     r22 = (r22 * 170) % 30323;
 
     f32 var_f31 = r02 / 30269.0f + r12 / 30307.0f + r22 / 30323.0f;
+#ifdef __vita__
+    return var_f31 - (s32)var_f31;  // Never negative and below 3
+#else
     return fabsf(fmodf(var_f31, 1.0));
+#endif
 }
 
 f32 cM_rndF2(f32 max) {

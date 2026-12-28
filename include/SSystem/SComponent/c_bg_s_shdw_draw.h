@@ -20,6 +20,9 @@ public:
 
     /* 0x14 */ cM3dGAab mM3dGAab;
     /* 0x30 */ cBgS_ShdwDraw_Callback mCallbackFun;
+#ifdef __vita__
+    bool (*mWants)(cBgS_ShdwDraw*, const cM3dGPla&) = nullptr;  // Says early that the callback would leave a triangle out
+#endif
     #if PARTIAL_DEBUG || DEBUG
     /* 0x34 */ int field_0x34;
     #endif

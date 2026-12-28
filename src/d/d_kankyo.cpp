@@ -561,6 +561,22 @@ void dKy_twi_wolflight_set(int light_id) {
 
 void dKy_lightdir_set(f32 angle_x, f32 angle_y, Vec* out_dir_p) {
     MtxP view_mtx = j3dSys.getViewMtx();
+#ifdef __vita__
+    // Every model asks for the same few lights of the room with the same view.
+    static Mtx last_view;
+    static struct { f32 x, y; Vec dir; } known[8];
+    static unsigned count, next;
+    if (memcmp(last_view, view_mtx, sizeof(Mtx)) != 0) {
+        memcpy(last_view, view_mtx, sizeof(Mtx));
+        count = next = 0;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        if (known[i].x == angle_x && known[i].y == angle_y) {
+            *out_dir_p = known[i].dir;
+            return;
+        }
+    }
+#endif
     Mtx inv;
     Vec calc_dir;
     cXyz dir;
@@ -577,6 +593,13 @@ void dKy_lightdir_set(f32 angle_x, f32 angle_y, Vec* out_dir_p) {
     out_dir_p->x = calc_dir.x;
     out_dir_p->y = calc_dir.y;
     out_dir_p->z = calc_dir.z;
+#ifdef __vita__
+    known[next] = {angle_x, angle_y, calc_dir};
+    next = (next + 1) % 8;
+    if (count < 8) {
+        count++;
+    }
+#endif
 }
 
 void dKy_GXInitLightSpot(J3DLightInfo* light_p, f32 cutoff, u8 spot_type) {
@@ -587,7 +610,16 @@ void dKy_GXInitLightSpot(J3DLightInfo* light_p, f32 cutoff, u8 spot_type) {
     f32 var_f30;
 
     f32 sp8 = (cutoff * M_PI) / 180.0f;
+#ifdef __vita__
+    static f32 last_angle = 0.0f, last_cos = 1.0f;
+    if (sp8 != last_angle) {
+        last_angle = sp8;
+        last_cos = cosf(sp8);
+    }
+    f32 var_f4 = last_cos;
+#else
     f32 var_f4 = cosf(sp8);
+#endif
     f32 x, y, z;
 
     switch (spot_type) {
@@ -10969,6 +11001,12 @@ BOOL dKy_SunMoon_Light_Check() {
     BOOL check = false;
     if (g_env_light.mSunInitialized && !dKy_darkworld_check()) {
         // stage is not City in the Sky, Hyrule Castle, or Hidden Skill area
+#ifdef __vita__
+        const char last = dComIfGp_getStartStageName()[5];  // Asked for every model
+        if (last != '7' && last != '9' && last != '0') {
+            return true;
+        }
+#endif
         if (memcmp(dComIfGp_getStartStageName(), "D_MN07", 6) &&
             memcmp(dComIfGp_getStartStageName(), "D_MN09", 6) &&
             strcmp(dComIfGp_getStartStageName(), "F_SP200"))

@@ -615,6 +615,16 @@ void J3DGDSetFogRangeAdj(GXBool enable, u16 center, GXFogAdjTable* table) {
     J3DGDWriteBPCmd(range_c);
 }
 
+#ifdef __vita__
+// Three rows of floats in one go. zero: every row gets a 0 as its fourth value.
+void vitaLoadXfRows(u32 addr, const f32* rows, u32 stride, u32 columns, bool zero);
+
+void J3DFifoLoadPosMtxImm(MtxP mtx, u32 id) { vitaLoadXfRows(4 * id, mtx[0], 4, 4, false); }
+void J3DFifoLoadNrmMtxImm(MtxP mtx, u32 id) { vitaLoadXfRows(id * 3 + 0x400, mtx[0], 4, 3, false); }
+void J3DFifoLoadNrmMtxImm3x3(Mtx3P mtx, u32 id) { vitaLoadXfRows(id * 3 + 0x400, mtx[0], 3, 3, false); }
+void J3DFifoLoadNrmMtxToTexMtx(MtxP mtx, u32 id) { vitaLoadXfRows(4 * id, mtx[0], 4, 3, true); }
+void J3DFifoLoadNrmMtxToTexMtx3x3(Mtx3P mtx, u32 id) { vitaLoadXfRows(4 * id, mtx[0], 3, 3, true); }
+#else
 void J3DFifoLoadPosMtxImm(MtxP mtx, u32 id) {
     J3DFifoWriteXFCmdHdr(4 * id, 12);
     J3DGXCmd1f32ptr(&mtx[0][0]);
@@ -688,6 +698,7 @@ void J3DFifoLoadNrmMtxToTexMtx3x3(Mtx3P mtx, u32 id) {
     J3DGXCmd1f32ptr(&mtx[2][2]);
     J3DGXCmd1f32(0.0f);
 }
+#endif
 
 static u8 J3DTexImage1Ids[8] = {
     0x8C, 0x8D, 0x8E, 0x8F, 0xAC, 0xAD, 0xAE, 0xAF,

@@ -93,6 +93,11 @@ public:
     virtual ~cCcD_DivideInfo() {}
     void Set(u32, u32, u32);
     bool Chk(cCcD_DivideInfo const&) const;
+#ifdef __vita__
+    u32 x() const { return mXDivInfo; }
+    u32 y() const { return mYDivInfo; }
+    u32 z() const { return mZDivInfo; }
+#endif
 };  // Size = 0x10
 
 STATIC_ASSERT(0x10 == sizeof(cCcD_DivideInfo));

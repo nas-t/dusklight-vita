@@ -53,6 +53,7 @@ u32 OSGetSoundMode() {
 // Message Queue (thread-safe implementation)
 // ==========================================================================
 
+#ifndef __vita__  // platforms/vita/src/os_thread.cpp
 // Side-table for native synchronization per OSMessageQueue
 struct PCMessageQueueData {
     std::mutex mtx;
@@ -173,6 +174,9 @@ int OSJamMessage(OSMessageQueue* mq, void* msg, s32 flags) {
     data.cvReceive.notify_one();
     return 1;
 }
+#else
+static void ClearMsgQueueMap() {}
+#endif
 
 // ==========================================================================
 // Remaining OS Stubs

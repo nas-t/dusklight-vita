@@ -243,6 +243,74 @@ s32 J3DMtxBuffer::createBumpMtxArray(J3DModelData* i_modelData, u32 mtxNum) {
 
 static f32 J3DUnit01[] = { 0.0f, 1.0f };
 
+#ifdef __vita__
+#include <arm_neon.h>
+
+static inline float32x4_t loadBigEndian(const void* p) {
+    return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8((const u8*)p)));
+}
+
+namespace {
+struct EnvelopeJob {
+    J3DJointTree* tree;
+    const Mtx* joints;
+    const u8* scaleFlags;
+    Mtx* out;
+    u8* outFlags;
+};
+}
+
+__attribute__((hot)) static void calcEnvelopes(void* data) {
+    const EnvelopeJob job = *(const EnvelopeJob*)data;
+    J3DJointTree* const mJointTree = job.tree;
+    const int max = mJointTree->getWEvlpMtxNum();
+    BE(u16)* indices = mJointTree->getWEvlpMixMtxIndex();
+    BE(f32)* weights = mJointTree->getWEvlpMixWeight();
+    for (int i = 0; i < max; i++) {
+        u8 scale = 1;
+        float32x4_t sum[3] = {vdupq_n_f32(0.f), vdupq_n_f32(0.f), vdupq_n_f32(0.f)};
+        const int mixNum = mJointTree->getWEvlpMixMtxNum(i);
+        int j = 0;
+        do {
+            const int idx = *indices++;
+            const f32 weight = *weights++;
+            const u8* inv = (const u8*)&mJointTree->getInvJointMtx(idx);
+            const float32x4_t b0 = loadBigEndian(inv), b1 = loadBigEndian(inv + 16), b2 = loadBigEndian(inv + 32);
+            const Mtx& world = job.joints[idx];
+            for (int r = 0; r < 3; r++) {
+                const float32x4_t row = vmulq_n_f32(vld1q_f32(world[r]), weight);
+                float32x4_t s = vaddq_f32(sum[r], vsetq_lane_f32(vgetq_lane_f32(row, 3), vdupq_n_f32(0.f), 3));
+                s = vmlaq_lane_f32(s, b0, vget_low_f32(row), 0);
+                s = vmlaq_lane_f32(s, b1, vget_low_f32(row), 1);
+                sum[r] = vmlaq_lane_f32(s, b2, vget_high_f32(row), 0);
+            }
+            scale &= job.scaleFlags[idx];
+        } while (++j < mixNum);
+        job.outFlags[i] = scale;
+        for (int r = 0; r < 3; r++) {
+            vst1q_f32(job.out[i][r], sum[r]);
+        }
+    }
+}
+
+void J3DMtxBuffer::calcWeightEnvelopeMtx() {
+    EnvelopeJob job = {mJointTree, mpAnmMtx, mpScaleFlagArr, mpWeightEvlpMtx, mpEvlpScaleFlagArr};
+    // The game may turn joints after this, so the job gets a copy of them
+    const u32 joints = mJointTree->getJointNum();
+    const u32 head = (sizeof(EnvelopeJob) + 15) & ~15;
+    u8* data = (u8*)vita::jobs::prepare(vita::jobs::Envelopes, head + joints * (sizeof(Mtx) + 1), mpWeightEvlpMtx);
+    if (data == nullptr) {
+        calcEnvelopes(&job);
+        return;
+    }
+    memcpy(data + head, mpAnmMtx, joints * sizeof(Mtx));
+    memcpy(data + head + joints * sizeof(Mtx), mpScaleFlagArr, joints);
+    job.joints = (const Mtx*)(data + head);
+    job.scaleFlags = data + head + joints * sizeof(Mtx);
+    *(EnvelopeJob*)data = job;
+    vita::jobs::submit(vita::jobs::Envelopes, calcEnvelopes);
+}
+#else
 void J3DMtxBuffer::calcWeightEnvelopeMtx() {
     __REGISTER MtxP weightAnmMtx;
     __REGISTER Mtx* worldMtx;
@@ -409,7 +477,14 @@ void J3DMtxBuffer::calcWeightEnvelopeMtx() {
     }
 }
 
+#endif
+
 void J3DMtxBuffer::calcDrawMtx(u32 mdlFlag, Vec const& param_1, Mtx const& param_2) {
+#ifdef __vita__
+    if (mJointTree->getWEvlpMtxNum() != 0) {
+        vita::jobs::wait(vita::jobs::Envelopes);
+    }
+#endif
     Mtx* sp24, *sp20;
     int sp1C = 0;
     sp20 = mpAnmMtx;

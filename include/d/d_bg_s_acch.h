@@ -237,6 +237,13 @@ public:
     /* 0x130 */ dBgS_RoofChk m_roof;
     /* 0x180 */ dBgS_WtrChk m_wtr;
     /* 0x1D4 */ u8 m_wtr_mode;
+#ifdef __vita__
+    // The last results, for what does not move
+    u32 still_key = 0;  // Actors are only aligned to 4 bytes
+    u32 still_count = 0;
+    cXyz still_pos, still_speed;
+    u32 stillKey(dBgS&) const;
+#endif
 }; // Size: 0x1D8
 
 class dBgS_ObjAcch : public dBgS_Acch {

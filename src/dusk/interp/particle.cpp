@@ -232,6 +232,11 @@ JPABaseParticle* present(JPABaseParticle* p, JPABaseParticle& scratch, float& ag
     if (!game_clock::is_presentation_frame()) {
         return p;
     }
+#ifdef __vita__
+    if (!is_enabled()) {
+        return p;
+    }
+#endif
     scratch = *p;
     const auto* h = history(s_particles, p);
     const float t = get_interpolation_step();

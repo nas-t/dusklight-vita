@@ -214,7 +214,7 @@ typedef struct MOD_META_ALIGN ModMetaHookFn {
     void* resolved; /* runtime only */
 } ModMetaHookFn;
 
-static_assert(sizeof(ModMetaHookFn) == 24);
+static_assert(sizeof(void*) != 8 || sizeof(ModMetaHookFn) == 24);
 
 /*
  * Hook on a member function: `pmf` holds the compiler's pointer-to-member representation
@@ -230,7 +230,7 @@ typedef struct MOD_META_ALIGN ModMetaHookMem {
     void* resolved; /* runtime only */
 } ModMetaHookMem;
 
-static_assert(sizeof(ModMetaHookMem) == 32);
+static_assert(sizeof(void*) != 8 || sizeof(ModMetaHookMem) == 32);
 
 /*
  * Extended member-function hook record. The Microsoft x64 ABI uses a 24-byte member pointer for
@@ -251,7 +251,7 @@ typedef struct MOD_META_ALIGN ModMetaHookMemExt {
     void* resolved; /* runtime only */
 } ModMetaHookMemExt;
 
-static_assert(sizeof(ModMetaHookMemExt) == 24);
+static_assert(sizeof(void*) != 8 || sizeof(ModMetaHookMemExt) == 24);
 
 /*
  * Hook on a function by symbol name, for targets that cannot be named in C++ (file-local statics,
@@ -264,7 +264,7 @@ typedef struct MOD_META_ALIGN ModMetaHookName {
     void* resolved; /* runtime only */
 } ModMetaHookName;
 
-static_assert(sizeof(ModMetaHookName) == 16);
+static_assert(sizeof(void*) != 8 || sizeof(ModMetaHookName) == 16);
 
 typedef struct ModMeta {
     uint32_t struct_size;

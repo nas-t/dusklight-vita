@@ -84,9 +84,11 @@ void OSPanic(const char* file, int line, const char* fmt, ...) {
 }
 
 void OSReport_Error(const char* fmt, ...) {
+#ifndef __vita__
     if (!checkEnabled()) {
         return;
     }
+#endif
 
     va_list args;
     va_start(args, fmt);

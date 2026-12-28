@@ -851,7 +851,34 @@ static GXColor hana01_amb_color(int idx, const dKy_tevstr_c* tevstr) {
     return amb;
 }
 
+#ifndef LEAF_CORNERS
+#ifdef __vita__
+#define LEAF_CORNERS(tpl) (tpl).uniqueCount
+#define LEAVES_BEGIN(tpl) vitaBeginLeaves(tpl)
+#define LEAVES_END() vitaEndLeaves()
+#else
+#define LEAF_CORNERS(tpl) (tpl).vtxCount
+#define LEAVES_BEGIN(tpl)
+#define LEAVES_END()
+#endif
+#endif
+
 static void flower_emit(const batch::LeafTemplate& tpl, const Vec* xformedPos, GXColor amb) {
+#ifdef __vita__
+    u8* out = vitaReserveFifo(tpl.uniqueCount * 19);
+    for (u32 i = 0; i < tpl.uniqueCount; i++, out += 19) {
+        const batch::LeafTemplate::Vtx& v = tpl.unique[i];
+        vitaPutPosition(out, xformedPos[v.pos]);
+        out[12] = v.nrm;
+        out[13] = v.clr;
+        out[14] = amb.r;
+        out[15] = amb.g;
+        out[16] = amb.b;
+        out[17] = amb.a;
+        out[18] = v.tex;
+    }
+    return;
+#endif
     for (u32 i = 0; i < tpl.vtxCount; i++) {
         const batch::LeafTemplate::Vtx& v = tpl.vtx[i];
         const Vec& p = xformedPos[v.pos];
@@ -961,10 +988,11 @@ void dFlower_packet_c::draw() {
                 }
 
                 if (!open) {
+                    LEAVES_BEGIN(tpl);
                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
                     open = true;
                 }
-                split_batch(emitted, tpl.vtxCount);
+                split_batch(emitted, LEAF_CORNERS(tpl));
 
                 Mtx interpMtx;
                 MtxP mtx = get_model_mtx(flower->m_modelMtx, interpMtx);
@@ -973,6 +1001,7 @@ void dFlower_packet_c::draw() {
             }
             if (open) {
                 GXEnd();
+                LEAVES_END();
             }
         }
     }
@@ -1047,10 +1076,11 @@ void dFlower_packet_c::draw() {
                 }
 
                 if (!open) {
+                    LEAVES_BEGIN(tpl);
                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
                     open = true;
                 }
-                split_batch(emitted, tpl.vtxCount);
+                split_batch(emitted, LEAF_CORNERS(tpl));
 
                 Mtx interpMtx;
                 MtxP mtx = get_model_mtx(flower->m_modelMtx, interpMtx);
@@ -1059,6 +1089,7 @@ void dFlower_packet_c::draw() {
             }
             if (open) {
                 GXEnd();
+                LEAVES_END();
             }
         }
     }

@@ -699,6 +699,12 @@ static int daKytag12_Execute_arrival(kytag12_class* i_this) {
     return 1;
 }
 
+#ifdef __vita__
+#define IF_VITA(...) __VA_ARGS__
+#else
+#define IF_VITA(...)
+#endif
+
 static int daKytag12_Execute_R00(kytag12_class* i_this) {
     fopAc_ac_c* a_this = (fopAc_ac_c*)i_this;
     daPy_py_c* player = (daPy_py_c*)dComIfGp_getPlayer(0);
@@ -722,6 +728,17 @@ static int daKytag12_Execute_R00(kytag12_class* i_this) {
     cXyz sp8C;
     cXyz sp98;
 
+#ifdef __vita__
+    // What does not depend on the single effect
+    bool cutting = dComIfGs_getSelectEquipSword() == dItemNo_LIGHT_SWORD_e && player->getCutType() != daPy_py_c::CUT_TYPE_NONE;
+    bool anyLight = false, anyMist = false;
+    for (int j = 0; j < ARRAY_SIZEU(g_env_light.pntwind); j++) {
+        anyLight |= g_env_light.pntwind[j] != NULL && g_env_light.pntwind[j]->field_0x29 == 1;
+    }
+    for (int j = 0; j < 10; j++) {
+        anyMist |= g_env_light.dalkmist_influence[j] != NULL;
+    }
+#endif
     for (int i = 0; i < g_env_light.field_0x1054; i++) {
         EF_EVIL_EFF* effect_p = &temp_r25->mEffect[i];
         var_f25 = 1.0f;
@@ -873,7 +890,7 @@ static int daKytag12_Execute_R00(kytag12_class* i_this) {
         sp80 = effect_p->mBasePos + effect_p->mPosition;
         sp80.y = player->current.pos.y;
 
-        if (player->current.pos.abs(sp80) < 600.0f &&
+        if (IF_VITA(cutting &&) player->current.pos.abs(sp80) < 600.0f &&
             dComIfGs_getSelectEquipSword() == dItemNo_LIGHT_SWORD_e && player->getCutType() != daPy_py_c::CUT_TYPE_NONE &&
             d_kytag12_cut_turn_check())
         {
@@ -887,7 +904,7 @@ static int daKytag12_Execute_R00(kytag12_class* i_this) {
             effect_p->field_0x40 = 360;
         }
 
-        for (int j = 0; j < 10; j++) {
+        for (int j = IF_VITA(!anyMist ? 10 :) 0; j < 10; j++) {
             if (g_env_light.dalkmist_influence[j] != NULL &&
                 g_env_light.dalkmist_influence[j]->mPos.abs(effect_p->mBasePos) <
                     g_env_light.dalkmist_influence[j]->field_0xc + 100.0f)
@@ -909,6 +926,9 @@ static int daKytag12_Execute_R00(kytag12_class* i_this) {
             if (effect_p->field_0x38 >= 9000.0f) {
                 var_f25 = 0.0f;
             }
+        }
+
+        if (IF_VITA(anyLight &&) !daPy_py_c::checkNowWolf()) {
 
             sp80 = effect_p->mBasePos + effect_p->mPosition;
             cXyz spB0;

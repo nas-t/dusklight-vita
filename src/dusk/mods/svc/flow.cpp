@@ -707,6 +707,15 @@ bool bind_resource(const void* bmgData, uint16_t group) {
     if (bmgData == nullptr || !valid_group(group)) {
         return false;
     }
+#ifdef __vita__
+    // Doors come here in every step, and the check takes milliseconds
+    static struct { const void* data; uint16_t group; uint8_t start[64]; } last{};
+    if (s_patches.empty() && last.data == bmgData && last.group == group && find_resource(bmgData) &&
+        std::memcmp(last.start, bmgData, sizeof(last.start)) == 0) {
+        return true;
+    }
+    last.data = nullptr;
+#endif
     ResourceInfo resource;
     if (!parse_resource(bmgData, group, resource)) {
         DuskLog.error(
@@ -717,6 +726,11 @@ bool bind_resource(const void* bmgData, uint16_t group) {
         return false;
     }
     s_resources.insert_or_assign(bmgData, resource);
+#ifdef __vita__
+    last.data = bmgData;
+    last.group = group;
+    std::memcpy(last.start, bmgData, sizeof(last.start));
+#endif
     for (const auto& patch : s_patches) {
         if (patch.group != group || !patch.active) {
             continue;

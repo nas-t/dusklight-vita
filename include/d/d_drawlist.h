@@ -241,7 +241,11 @@ public:
     virtual s32 getTriMax() = 0;
 
     /* 0x4 */ u16 mCount;
+#ifdef __vita__
+    bool mPending = false;  // vita_jobs.h
+#else
     /* 0x6 */ u8 field_0x6[2];
+#endif
 };
 
 class dDlst_shadowRealPoly_c : public dDlst_shadowPoly_c {

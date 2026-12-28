@@ -440,9 +440,17 @@ void J3DShapeMtxMultiConcatView::load() const {
     if (!sLODFlag) {
         J3DShapeMtxConcatView_LoadFunc func = sMtxLoadPipeline[sCurrentPipeline];
         int use_mtx_num = mUseMtxNum;
+#ifdef __vita__
+        int last_table = -1;
+#endif
         for (int i = 0; i < use_mtx_num; i++) {
             if (mUseMtxIndexTable[i] != 0xffff) {
                 u16 draw_mtx_index = j3dSys.getModel()->getModelData()->getDrawMtxIndex(mUseMtxIndexTable[i]);
+#ifdef __vita__
+                const int table = j3dSys.getModel()->getModelData()->getDrawMtxFlag(mUseMtxIndexTable[i]);
+                if (table != last_table)
+                last_table = table,
+#endif
                 j3dSys.setModelDrawMtx((Mtx*)sMtxPtrTbl[j3dSys.getModel()->getModelData()->getDrawMtxFlag(mUseMtxIndexTable[i])]);
                 (this->*func)(i, draw_mtx_index);
             }

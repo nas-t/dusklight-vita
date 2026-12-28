@@ -333,7 +333,11 @@ void JFWDisplay::endFrame() {
 
     if (field_0x40) {
         JUTProcBar::getManager()->gpWaitStart();
+#ifdef __vita__
+        switch (1) {  // The next frame begins while this one is still being drawn
+#else
         switch (JUTXfb::getManager()->getBufferNum()) {
+#endif
         case 1:
             break;
         case 2:
@@ -381,6 +385,9 @@ static void waitPrecise(Limiter& limiter, Limiter::duration_t targetNs) {
 #endif
 
 static void waitForTick(u32 p1, u16 p2) {
+#ifdef __vita__  // The main loop has already waited
+    return;
+#endif
 #if TARGET_PC
     static Limiter limiter;
 

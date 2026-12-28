@@ -55,6 +55,9 @@
 #include "dusk/settings.h"
 #include "helpers/endian.h"
 #include "helpers/gx_helper.h"
+#ifdef __vita__
+void vitaDrawSky(bool sky);
+#endif
 
 #include <aurora/lib/window.hpp>
 #include <SDL3/SDL_video.h>
@@ -1016,6 +1019,10 @@ static void drawDepth_blurTex(TGXTexObj &dst) {
 }
 #endif
 
+#ifdef __vita__
+extern bool vitaCopyWhenUsed;  // See GXCopyTex
+#endif
+
 static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_2) {
     ZoneScoped;
     static GXColorS10 l_tevColor0 = {0, 0, 0, 0};
@@ -1130,11 +1137,22 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
             GXSetCopyFilter(GX_FALSE, NULL, GX_TRUE, sp24->vfilter);
             GXSetTexCopySrc(x_orig, y_orig_pos, width, height);
             GXSetTexCopyDst(halfWidth, halfHeight, GX_TF_Z16, GX_TRUE);
+#ifdef __vita__
+            // Only the depth of field below uses this
+            if ((l_tevColor0.a > -255 || g_env_light.mDemoAttentionPoint != 0.0f) &&
+                dusk::getSettings().game.depthOfFieldMode.getValue() != dusk::DepthOfFieldMode::Off)
+#endif
             GXCopyTex(zBufferTex, GX_FALSE);
             GXSetTexCopySrc(x_orig, y_orig_pos, width, height);
             GXSetTexCopyDst(halfWidth, halfHeight,
                             (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_TRUE);
+#ifdef __vita__
+            vitaCopyWhenUsed = true;
             GXCopyTex(frameBufferTex, GX_FALSE);
+            vitaCopyWhenUsed = false;
+#else
+            GXCopyTex(frameBufferTex, GX_FALSE);
+#endif
 #ifdef TARGET_PC
             mDoGph_gInf_c::getFrameBufferTexObj()->reset();
             mDoGph_gInf_c::getZbufferTexObj()->reset();
@@ -1755,7 +1773,11 @@ void mDoGph_gInf_c::bloom_c::draw() {
             mDoGph_drawFilterQuad(4, 4);
         }
         if (enabled) {
-#ifdef TARGET_PC
+#ifdef __vita__
+            // Nothing gets drawn outside of this quarter
+            GXCreateFrameBuffer(width / 2, height / 2);
+            GXSetViewportRender(0.0f, 0.0f, width, height, 0.0f, 1.0f);
+#elif defined(TARGET_PC)
             GXCreateFrameBuffer(width, height);
 #else
             // Store off m_buffer to copy over again at the end.
@@ -1964,12 +1986,18 @@ static void retry_captue_frame(view_class* param_0, view_port_class* param_1, in
         var_r24 = width >> 1;
         var_r23 = height >> 1;
         GXSetTexCopySrc(x_orig, y_orig_pos, width, height);
-#ifdef TARGET_PC
+#if defined(TARGET_PC) && !defined(__vita__)
         GXSetTexCopyDst(width, height, (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_FALSE);
 #else
         GXSetTexCopyDst(var_r24, var_r23, (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_TRUE);
 #endif
+#ifdef __vita__
+        vitaCopyWhenUsed = true;
         GXCopyTex(tex, GX_FALSE);
+        vitaCopyWhenUsed = false;
+#else
+        GXCopyTex(tex, GX_FALSE);
+#endif
         GXPixModeSync();
         GXInvalidateTexAll();
     }
@@ -2325,8 +2353,10 @@ int mDoGph_Painter() {
                 dKy_setLight_again();
             }
 #endif
+#ifndef __vita__
             GX_DEBUG_GROUP(dComIfGd_drawOpaListSky);
             GX_DEBUG_GROUP(dComIfGd_drawXluListSky);
+#endif
 
             GXSetClipMode(GX_CLIP_ENABLE);
 
@@ -2344,6 +2374,13 @@ int mDoGph_Painter() {
             GX_DEBUG_GROUP(dComIfGd_drawOpaListBG);
             GX_DEBUG_GROUP(dComIfGd_drawOpaListDarkBG);
             GX_DEBUG_GROUP(dComIfGd_drawOpaListMiddle);
+#ifdef __vita__
+            // The sky after the terrain, and only where there is none: its clouds are large and mostly hidden
+            vitaDrawSky(true);
+            GX_DEBUG_GROUP(dComIfGd_drawOpaListSky);
+            GX_DEBUG_GROUP(dComIfGd_drawXluListSky);
+            vitaDrawSky(false);
+#endif
 
             if (fapGmHIO_getParticle()) {
                 GX_DEBUG_GROUP(dComIfGp_particle_drawFogPri0_B, &draw_info);

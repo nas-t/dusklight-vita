@@ -3251,6 +3251,17 @@ static int daMg_Fish_Execute(mg_fish_class* i_this) {
     }
 #endif
 
+#ifdef __vita__
+    // Far away they wait, as the game itself does it at the fishing pond
+    if (i_this->mBobTimer > 30 && i_this->mCaughtType == 0 &&
+        (i_this->mCurAction == ACTION_MG_FISH_MF_SWIM || i_this->mCurAction == ACTION_MG_FISH_MF_SWIM_S ||
+         i_this->mCurAction == ACTION_MG_FISH_MF_STAY || i_this->mCurAction == ACTION_MG_FISH_RI_SWIM) &&
+        fopAcM_searchPlayerDistanceXZ(&i_this->actor) > 2500.0f)
+    {
+        return 1;
+    }
+#endif
+
     if (i_this->mSurfaceY != 0.0f) {
         if ((g_Counter.mTimer + fopAcM_GetID(i_this) & 0xf) == 0) {
             get_surface_y(i_this, &i_this->actor.current.pos);

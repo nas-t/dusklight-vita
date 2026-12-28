@@ -1250,12 +1250,23 @@ static void ke_control(e_s1_class* i_this, s1_ke_s* i_ke, int i_no, f32 i_posZ) 
         }
 
         temp_f31 = var_f29 - var_r31[-1].y;
+#ifdef __vita__
+        // The rotations below turn (0, 0, i_posZ) into this direction
+        const f32 length = sp2C * sp2C + temp_f31 * temp_f31 + temp_f30 * temp_f30;
+        if (length > 0.0001f) {
+            const f32 scale = i_posZ / sqrtf(length);
+            sp40.set(sp2C * scale, temp_f31 * scale, temp_f30 * scale);
+        } else {
+            sp40 = sp4C;
+        }
+#else
         s16 sp18 = (s16)-cM_atan2s(temp_f31, temp_f30);
         s16 sp16 = (s16)cM_atan2s(sp2C, JMAFastSqrt((temp_f31 * temp_f31) + (temp_f30 * temp_f30)));
 
         cMtx_XrotS(*calc_mtx, sp18);
         cMtx_YrotM(*calc_mtx, sp16);
         MtxPosition(&sp4C, &sp40);
+#endif
         *var_r30 = *var_r31;
 
         var_r31->x = var_r31[-1].x + sp40.x;

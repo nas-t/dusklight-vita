@@ -1,0 +1,112 @@
+// The GX renderer of the Vita. Everything here runs on the thread of fifo.cpp, which owns OpenGL.
+#pragma once
+
+#include "gx/gx.hpp"
+#include "gx/shader_info.hpp"
+
+#include <vitaGL.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace vita {
+// fifo.cpp: runs a function on the graphics thread after everything sent so far
+using Task = void (*)();
+void onGl(Task task, bool wait);
+void endStream(Task task);  // The frame is written. The task runs after it. The next one can be written at once.
+void waitForLastFrame();    // Game thread: until the frame before is drawn
+extern unsigned frameWaits;
+
+// --- shader_cg.cpp -------------------------------------------------------------------------------------------------
+
+// What a draw writes into the uniforms of a stage. Every uniform is a number of float4 registers.
+enum class Uni : uint8_t {
+    // Vertex stage
+    Projection,     // 4
+    CurrentPos,     // 3: position matrix of the draw
+    AllPosTex,      // 60: matrices 0..59 as in the matrix memory of GX
+    CurrentNrm,     // 3
+    AllNrm,         // 30
+    TexMtx,         // 3: index = first row / 3 (10..19)
+    PostMtx,        // 3
+    MatColor,       // 1: index = channel
+    AmbColor,       // 1
+    Line,           // 1: half width and height in clip space, texture offset, aspect
+    LineMask,       // 2
+    Fog,            // 1: a, b - far, far - near, c
+    LightPos,       // 1: index = light
+    Lights,         // 1 + 8 * 5: number, then only the lights that are on. index = channel. Always last
+    // Fragment stage
+    TevReg,         // 1: index = register
+    TevRegWrapped,  // 1: as the inputs a, b and c see it (8 bits)
+    KColor,         // 1
+    FogColor,       // 1
+    TexScale,       // 1: index = texture coordinate
+    TexSize,        // 1: index = texture map
+    IndMtx,         // 2
+    DstAlpha,       // 1
+};
+
+struct UniformItem {
+    Uni kind;
+    uint8_t index;
+    uint16_t reg;
+};
+
+// Which attributes the vertices in memory have. The order is fixed, see vertexLayout().
+enum LayoutBit : uint32_t {
+    LayoutIndex0 = 1 << 0,  // position matrix, texture matrices 0 to 2
+    LayoutIndex1 = 1 << 1,  // texture matrices 3 to 6
+    LayoutNormal = 1 << 2,
+    LayoutNbt = 1 << 3,
+    LayoutColor0 = 1 << 4,
+    LayoutColor1 = 1 << 5,
+    LayoutTex0 = 1 << 6,    // up to bit 13
+    LayoutLine = 1 << 14,   // other end and corner of a line or point
+};
+uint32_t layoutStride(uint32_t layout);
+uint32_t layoutOf(const aurora::gx::ShaderConfig& config);
+
+struct Program {
+    GLuint id = 0;
+    bool usable = false;
+    uint32_t number = 0;
+    uint32_t layout = 0;
+    uint16_t vertexSize = 0, fragmentSize = 0;  // float4 registers
+    std::vector<UniformItem> vertex, fragment;
+    aurora::gx::ShaderInfo info;
+};
+
+// The program for the state of GX, not usable while its shaders are compiled, unless `wait`. `sameLights`: per channel, whether alpha has the same lights as the color
+// Fills hash if it is 0: what the attributes of the config are
+const Program& findProgram(const aurora::gx::ShaderConfig& config, uint32_t (&attributeHash)[2], bool replaceAlpha, unsigned sameLights,
+                           bool wait);
+bool finishShaders();  // Once in a frame. True if programs have become usable.
+GLuint compileProgram(const char* vertex, const char* fragment, const char* name);
+void initShaders();
+
+// --- draw_gl.cpp ---------------------------------------------------------------------------------------------------
+
+void flushDraws();
+void setSky(bool on);  // See vitaDrawSky
+void initRenderer();
+void beginFrame();
+extern bool copyWhenUsed;  // Applies to the next copy of the picture
+void endFrame();  // Shows the picture
+void drawVertices(GXPrimitive prim, GXVtxFmt fmt, uint32_t vertexCount, const uint8_t* vertices, const uint16_t* indices,
+                  uint32_t indexCount, bool isStatic);
+uint32_t vertexSize(GXVtxFmt fmt);  // in the command stream
+void* streamAlloc(uint32_t size);
+
+struct FrameStats {
+    uint32_t draws, merged, meshes, meshBuilds, vertices, streamed, copies, shaders, shaderBuilds;
+};
+extern FrameStats frameStats;
+
+// --- gfx_texture.cpp -----------------------------------------------------------------------------------------------
+
+void bindTexture(unsigned unit, const aurora::gfx::TextureBind& bind);
+void bindRaw(unsigned unit, GLuint texture, GLenum filter);
+extern uint64_t textureMemory;
+}  // namespace vita

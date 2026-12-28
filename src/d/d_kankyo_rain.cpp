@@ -3848,19 +3848,29 @@ void dKyr_drawHousi(Mtx drawMtx, u8** tex) {
                                 cXyz(1.0f, -0.5f, 0.0f),
                             };
 
+#ifdef __vita__
+                            // The same for all corners
+                            const f32 temp_f26_2 = cM_ssin((f32)j * 123.0f + housi_counter * 600.0f);
+                            mDoMtx_stack_c::transS(spD0.x, spD0.y, spD0.z);
+                            mDoMtx_stack_c::YrotM(temp_f26_2 * 65536.0f);
+#endif
                             for (int k = 0; k < 4; k++) {
                                 cXyz spAC;
                                 cXyz spA0;
 
+#ifndef __vita__
                                 f32 temp_f26_2 = cM_ssin((f32)j * 123.0f + DUSK_IF_ELSE(housi_counter * 600.0f, (f32)(g_Counter.mCounter0 * 600)));
+#endif
 
                                 cXyz* temp_r3 = &sp7C[k];
                                 spAC.x = temp_r3->x * (8.0f * (1.0f + (temp_f26_2 * 0.3f)));
                                 spAC.y = temp_r3->y * (8.0f * (1.0f + (temp_f26_2 * 0.3f)));
                                 spAC.z = temp_r3->z * (8.0f * (1.0f + (temp_f26_2 * 0.3f)));
 
+#ifndef __vita__
                                 mDoMtx_stack_c::transS(spD0.x, spD0.y, spD0.z);
                                 mDoMtx_stack_c::YrotM(temp_f26_2 * 65536.0f);
+#endif
                                 mDoMtx_stack_c::multVec(&spAC, &spA0);
                                 pos[k] = spA0;
                             }
@@ -6317,6 +6327,54 @@ void dKyr_evil_move() {
     for (int i = 0; i < evil_packet->mEffectNum; i++) {}
 }
 
+#ifdef __vita__
+#include <arm_neon.h>
+void vitaWriteStream(const void* data, u32 size);
+
+// Many squares that face the camera, in as few draws as possible. The format is position, colors, s16 texture coordinates
+class VitaSquares {
+public:
+    VitaSquares(const Mtx m, int colors) : mColors(colors) {
+        const f32 r[3] = {m[0][0], m[1][0], m[2][0]}, u[3] = {m[0][1], m[1][1], m[2][1]};
+        for (int i = 0; i < 3; i++) {
+            mRightUp[0][i] = u[i] - r[i];
+            mRightUp[1][i] = u[i] + r[i];
+        }
+        mRightUp[0][3] = mRightUp[1][3] = 0.0f;
+    }
+    ~VitaSquares() { end(); }
+    void end() {
+        if (mOpen) GXEnd();
+        mOpen = false;
+    }
+    void add(const cXyz& center, f32 size, const GXColor* colors) {
+        if (!mOpen) {
+            GXBegin(GX_QUADS, GX_VTXFMT0, GX_AUTO);
+            mOpen = true;
+        }
+        const f32 c[4] = {center.x, center.y, center.z, 0.0f};
+        const float32x4_t at = vld1q_f32(c), a = vmulq_n_f32(vld1q_f32(mRightUp[0]), size), b = vmulq_n_f32(vld1q_f32(mRightUp[1]), size);
+        const float32x4_t corners[4] = {vaddq_f32(at, a), vaddq_f32(at, b), vsubq_f32(at, a), vsubq_f32(at, b)};
+        static const u32 coords[4] = {0, 0x0000ff00, 0xff00ff00, 0xff000000};  // 0 and 255 with the high byte first
+        u32 out[4 * 6 + 1];
+        u32* o = out;
+        for (int i = 0; i < 4; i++) {
+            vst1q_u8((u8*)o, vrev32q_u8(vreinterpretq_u8_f32(corners[i])));
+            o += 3;
+            memcpy(o, colors, mColors * 4);
+            o += mColors;
+            *o++ = coords[i];
+        }
+        vitaWriteStream(out, (o - out) * 4);
+    }
+
+private:
+    f32 mRightUp[2][4];
+    int mColors;
+    bool mOpen = false;
+};
+#endif
+
 static void dKyr_evil_draw2(Mtx drawMtx, u8** tex) {
     ZoneScoped;
     dScnKy_env_light_c* envlight = dKy_getEnvlight();
@@ -6392,6 +6450,28 @@ static void dKyr_evil_draw2(Mtx drawMtx, u8** tex) {
         GXSetCullMode(GX_CULL_NONE);
         GXSetClipMode(GX_CLIP_DISABLE);
         GXSetNumIndStages(0);
+
+#ifdef __vita__
+        // Both colors come from the vertices, so that everything is one draw
+        GXSetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+        GXSetVtxDesc(GX_VA_CLR1, GX_DIRECT);
+        GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+        GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR1, GX_CLR_RGBA, GX_RGBA8, 0);
+        GXSetNumChans(2);
+        GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+        GXSetChanCtrl(GX_COLOR1A1, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, 0, GX_DF_NONE, GX_AF_NONE);
+        GXSetNumTevStages(2);
+        GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+        GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_RASC, GX_CC_TEXC, GX_CC_ZERO);
+        GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_TEXA, GX_CA_RASA, GX_CA_ZERO);
+        GXSetTevDirect(GX_TEVSTAGE1);
+        GXSetTevOrder(GX_TEVSTAGE1, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR1A1);
+        GXSetTevColorIn(GX_TEVSTAGE1, GX_CC_RASC, GX_CC_ZERO, GX_CC_TEXC, GX_CC_CPREV);
+        GXSetTevColorOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+        GXSetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
+        GXSetTevAlphaOp(GX_TEVSTAGE1, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+        VitaSquares squares(camMtx, 2);
+#endif
 
         for (int i = 0; i < g_env_light.field_0x1054; i++) {
             EF_EVIL_EFF* effect = &evil_packet->mEffect[i];
@@ -6480,6 +6560,11 @@ static void dKyr_evil_draw2(Mtx drawMtx, u8** tex) {
                         }
 
                         color_reg0.a = 0xFF;
+#ifdef __vita__
+                        const GXColor colors[2] = {color_reg0, color_reg1};
+                        squares.add(sp7C, var_f31, colors);
+                        continue;
+#endif
                         GXSetTevColor(GX_TEVREG0, color_reg0);
                         GXSetTevColor(GX_TEVREG1, color_reg1);
 
@@ -6534,6 +6619,9 @@ static void dKyr_evil_draw2(Mtx drawMtx, u8** tex) {
             }
         }
 
+#ifdef __vita__
+        squares.end();
+#endif
         IF_DUSK(GXPopDebugGroup());
 
         GXSetClipMode(GX_CLIP_ENABLE);
@@ -6647,6 +6735,10 @@ void dKyr_evil_draw(Mtx drawMtx, u8** tex) {
 
         dComIfG_Ccsp()->PrepareMass();
 
+#ifdef __vita__
+        VitaSquares squares(camMtx, 1);
+        GXColor reg1Now = color_reg1;
+#endif
         for (int i = 0; i < g_env_light.field_0x1054; i++) {
             EF_EVIL_EFF* effect = &evil_packet->mEffect[i];
             camera_class* camera = (camera_class*)dComIfGp_getCamera(0);
@@ -6720,6 +6812,9 @@ void dKyr_evil_draw(Mtx drawMtx, u8** tex) {
                         } else {
                             sp5C = 0.0f;
                         }
+#ifdef __vita__
+                        if (effect->field_0x2c != sp5C)
+#endif
                         DUSK_IF_ELSE(dusk::vdt::present_addCalc, cLib_addCalc)(
                             &effect->field_0x2c, sp5C, 0.5f, 0.1f, 0.01f);
 
@@ -6764,6 +6859,15 @@ void dKyr_evil_draw(Mtx drawMtx, u8** tex) {
                             color_reg0.b = (115.0f * sp28) + (15.0f * fabsf(sp2C - sp64));
                         }
 
+#ifdef __vita__
+                        if (memcmp(&reg1Now, &color_reg1, 4) != 0) {
+                            squares.end();
+                            GXSetTevColor(GX_TEVREG1, color_reg1);
+                            reg1Now = color_reg1;
+                        }
+                        squares.add(spA4, temp_f30, &color_reg0);
+                        continue;
+#endif
                         IF_NOT_DUSK(GXSetTevColor(GX_TEVREG0, color_reg0));
                         GXSetTevColor(GX_TEVREG1, color_reg1);
 
@@ -6820,6 +6924,9 @@ void dKyr_evil_draw(Mtx drawMtx, u8** tex) {
             }
         }
 
+#ifdef __vita__
+        squares.end();
+#endif
         IF_DUSK(GXPopDebugGroup());
 
         J3DShape::resetVcdVatCache();

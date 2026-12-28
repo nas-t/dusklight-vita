@@ -1,0 +1,96 @@
+"""Links the objects and packs eboot.bin and the VPK."""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+TITLE_ID = "DUSKLIGHT"
+LIBS = """vitaGL vitashark mathneon SceShaccCgExt taihen_stub SceShaccCg_stub SceCommonDialog_stub SceGxm_stub SceDisplay_stub
+ SceAppMgr_stub SceCtrl_stub SceTouch_stub SceMotion_stub ScePower_stub SceKernelDmacMgr_stub SceSysmodule_stub SceAudio_stub SceRtc_stub
+ SceAppUtil_stub SceLibKernel_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceKernelModulemgr_stub z stdc++ m c gcov""".split()
+VITAGL_FLAGS = ["NO_SPLASHSCREEN=1", "HAVE_UNFLIPPED_FBOS=1", "STORE_DEPTH_STENCIL=1", "LOG_ERRORS=1", "SINGLE_THREADED_GC=1"]
+
+
+def vitagl(b):
+    """Our copy of vitaGL2, built with the flags of this port."""
+    sys.path.insert(0, str(b.VITAGL / "tools"))
+    import os
+    os.environ["VITASDK"] = str(b.SDK)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("vgl_build", b.VITAGL / "tools/build.py")
+    vgl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vgl)
+    out = b.OUT / "vitagl"
+    lib = out / "libvitaGL.a"
+    newest = max(f.stat().st_mtime for f in (b.VITAGL / "source").rglob("*") if f.is_file())
+    flags = out / "flags.txt"
+    if lib.exists() and lib.stat().st_mtime > newest and flags.exists() and flags.read_text() == " ".join(VITAGL_FLAGS):
+        return out
+    if vgl.build(VITAGL_FLAGS, out=out)[1]:
+        sys.exit("vitaGL2 failed")
+    flags.write_text(" ".join(VITAGL_FLAGS))
+    return out
+
+
+def link(b, groups, pad=0):
+    vgl = vitagl(b)
+    objs = []
+    for g, files in groups.items():
+        objs += [b.OUT / "obj" / g / (re.sub(r"[/\\:]", "_", b.rel(s)) + ".o") for s in files]
+    rsp = b.OUT / "link.rsp"
+    rsp.write_text("\n".join('"' + str(o).replace("\\", "/") + '"' for o in objs))
+    elf = b.OUT / "dusklight.elf"
+    padding = b.OUT / "pad.S"
+    padding.write_text(f'.section .text.vita_pad,"ax"\n.global vita_pad\nvita_pad: .space {pad + 4}\n')
+    # What a frame needs lies together, so that it needs fewer pages and cache lines. See tools/order.py
+    order = b.OUT / "order.t"
+    hot = (b.VITA / "hot.txt").read_text().splitlines() if (b.VITA / "hot.txt").exists() else []
+    order.write_text(".text : {\n" + "\n".join(f"*(.text.hot.{x.split()[0]} .text.{x.split()[0]})" for x in hot) + "\n}\n")
+    r = b.run([b.CXX, "-Wl,-q", padding, *(["-Wl,--section-ordering-file," + str(order)] if hot else []), "-Wl,--undefined=vita_pad", "-Wl,--gc-sections", "-Wl,--no-enum-size-warning", "-Wl,-z,nocopyreloc", "-Wl,-Map," + str(b.OUT / "dusklight.map"),
+               "@" + str(rsp), "-L" + str(vgl), "-Wl,--whole-archive", "-lpthread", "-Wl,--no-whole-archive",
+               "-Wl,--start-group", *("-l" + x for x in LIBS), "-Wl,--end-group", "-o", elf])
+    (b.OUT / "link.log").write_text(r.stderr, encoding="utf-8")
+    if r.returncode:
+        undefined = {}
+        for m in re.finditer(r"in function `([^']*)':.*?|undefined reference to `(.*)'", r.stderr):
+            if m.group(2):
+                undefined[m.group(2)] = undefined.get(m.group(2), 0) + 1
+        for k, v in sorted(undefined.items()):
+            print(f"{v:4} {k}")
+        print(len(undefined), "undefined symbols")
+        rest = [x for x in r.stderr.splitlines() if "undefined reference" not in x and "in function" not in x]
+        print("\n".join(rest[:30]))
+        sys.exit(1)
+    # vita-elf-create crashes when what it appends to the code segment crosses a multiple of 64 KB
+    if not pack(b, elf):
+        if pad:
+            sys.exit("vita-elf-create failed")
+        link(b, groups, 16384)
+
+
+def pack(b, elf):
+    def run(*line):
+        r = b.run(line)
+        if r.returncode:
+            sys.exit(f"{Path(str(line[0])).name}: {r.stdout}{r.stderr}")
+        return r.stdout
+    velf, eboot, sfo, vpk = (b.OUT / n for n in ("dusklight.velf", "eboot.bin", "param.sfo", "dusklight.vpk"))
+    stripped = b.OUT / "dusklight.stripped.elf"
+    run(b.tool("arm-vita-eabi-strip"), "-g", elf, "-o", stripped)
+    r = b.run([b.tool("vita-elf-create"), stripped, velf])
+    if r.returncode:
+        print("vita-elf-create:", r.returncode, r.stdout, r.stderr)
+        return False
+    # -at: 0x12800000 not needed; ATTRIBUTE2 12 asks for the extended memory budget
+    run(b.tool("vita-make-fself"), "-c", velf, eboot)
+    run(b.tool("vita-mksfoex"), "-s", f"TITLE_ID={TITLE_ID}", "-d", "ATTRIBUTE2=12", "-s", "APP_VER=00.01", "Dusklight", sfo)
+    files = [(f, "sce_sys/" + str(f.relative_to(b.VITA / "sce_sys")).replace("\\", "/")) for f in sorted((b.VITA / "sce_sys").rglob("*")) if f.is_file()]
+    shaders = b.VITA / "shaders.bin"  # Compiled during tests, so that nobody has to wait for the common ones
+    if shaders.exists():
+        files.append((shaders, "shaders.bin"))
+    ours = b.VITA / "vsc.bin"  # The same translated on the PC by vita-shaderc; these come first
+    if ours.exists():
+        files.append((ours, "vsc.bin"))
+    run(b.tool("vita-pack-vpk"), "-s", sfo, "-b", eboot, *(x for f, to in files for x in ("-a", f"{f}={to}")), vpk)
+    print(vpk, vpk.stat().st_size)
+    return True

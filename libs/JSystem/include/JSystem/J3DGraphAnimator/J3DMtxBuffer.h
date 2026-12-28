@@ -3,6 +3,12 @@
 
 #include "JSystem/J3DGraphAnimator/J3DModelData.h"
 #include "JSystem/J3DGraphBase/J3DEnum.h"
+#ifdef __vita__
+#include "helpers/vita_jobs.h"
+#define WAIT_FOR_ENVELOPES() vita::jobs::wait(vita::jobs::Envelopes)
+#else
+#define WAIT_FOR_ENVELOPES()
+#endif
 
 class J3DModelData;
 
@@ -28,14 +34,14 @@ public:
 
     MtxP getAnmMtx(int idx) { return mpAnmMtx[idx]; }
     void setAnmMtx(int i, Mtx m) { MTXCopy(m, (MtxP)mpAnmMtx[i]); }
-    MtxP getWeightAnmMtx(int idx) { return mpWeightEvlpMtx[idx]; }
+    MtxP getWeightAnmMtx(int idx) { WAIT_FOR_ENVELOPES(); return mpWeightEvlpMtx[idx]; }
     MtxP getUserAnmMtx(int idx) { return mpUserAnmMtx[idx]; }
 
     void setScaleFlag(int idx, u8 flag) { mpScaleFlagArr[idx] = flag; }
     u32* getCurrentViewNoPtr() { return &mCurrentViewNo; }
     u8* getScaleFlagArray() const { return mpScaleFlagArr; }
     u8 getScaleFlag(int idx) const { return mpScaleFlagArr[idx]; }
-    u8 getEnvScaleFlag(int idx) const { return mpEvlpScaleFlagArr[idx]; }
+    u8 getEnvScaleFlag(int idx) const { WAIT_FOR_ENVELOPES(); return mpEvlpScaleFlagArr[idx]; }
     Mtx** getDrawMtxPtrPtr() { return mpDrawMtxArr[1]; }
     Mtx* getDrawMtxPtr() { return mpDrawMtxArr[1][mCurrentViewNo]; }
     Mtx* getDrawMtx(int idx) { return &mpDrawMtxArr[1][mCurrentViewNo][idx]; }

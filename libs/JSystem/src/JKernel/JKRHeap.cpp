@@ -203,7 +203,17 @@ JKRHeap* JKRHeap::becomeCurrentHeap() {
     return prev;
 }
 
+#ifdef __vita__
+// The frame before may still be drawn from this memory
+#include "helpers/vita_jobs.h"
+namespace vita { void waitForLastFrame(); }
+#define WAIT_FOR_DRAWING() (vita::waitForLastFrame(), vita::jobs::waitAll())
+#else
+#define WAIT_FOR_DRAWING()
+#endif
+
 void JKRHeap::destroy() {
+    WAIT_FOR_DRAWING();
     do_destroy();
 }
 
@@ -247,6 +257,7 @@ void JKRHeap::free(void* ptr, JKRHeap* heap) {
 }
 
 void JKRHeap::free(void* ptr) {
+    WAIT_FOR_DRAWING();
     if (mInitFlag) {
         JUT_WARN(441, "free %x in heap %x", ptr, this);
     }
@@ -267,6 +278,7 @@ void JKRHeap::callAllDisposer() {
 }
 
 void JKRHeap::freeAll() {
+    WAIT_FOR_DRAWING();
     if (mInitFlag) {
         JUT_WARN(493, "freeAll in heap %x", this);
     }
@@ -274,6 +286,7 @@ void JKRHeap::freeAll() {
 }
 
 void JKRHeap::freeTail() {
+    WAIT_FOR_DRAWING();
     if (mInitFlag) {
         JUT_WARN(507, "freeTail in heap %x", this);
     }

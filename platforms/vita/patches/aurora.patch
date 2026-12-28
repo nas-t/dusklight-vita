@@ -1,0 +1,413 @@
+diff --git a/lib/dolphin/gx/GXFrameBuffer.cpp b/lib/dolphin/gx/GXFrameBuffer.cpp
+index 8a3d428..e0e05ae 100644
+--- a/lib/dolphin/gx/GXFrameBuffer.cpp
++++ b/lib/dolphin/gx/GXFrameBuffer.cpp
+@@ -205,9 +205,18 @@ void GXSetDispCopyGamma(GXGamma gamma) {}
+ 
+ void GXCopyDisp(void* dest, GXBool clear) {}
+ 
++#ifdef __vita__
++// While this is set the copies of the picture are made when something uses them, and never if nothing does
++bool vitaCopyWhenUsed = false;
++#endif
++
+ void GXCopyTex(void* dest, GXBool clear) {
+   GX_WRITE_AURORA(GX_AURORA_LOAD_COPY_DEST);
++#ifdef __vita__
++  GX_WRITE_U64(static_cast<u64>(reinterpret_cast<uintptr_t>(dest)) | (vitaCopyWhenUsed ? 1ull << 63 : 0));
++#else
+   GX_WRITE_U64(reinterpret_cast<u64>(dest));
++#endif
+ 
+   SET_REG_FIELD(0, __gx->cpTex, 1, 11, clear != GX_FALSE);
+   SET_REG_FIELD(0, __gx->cpTex, 1, 14, 0);
+diff --git a/lib/dolphin/gx/GXVert.cpp b/lib/dolphin/gx/GXVert.cpp
+index 789ed14..84a1394 100644
+--- a/lib/dolphin/gx/GXVert.cpp
++++ b/lib/dolphin/gx/GXVert.cpp
+@@ -91,6 +91,11 @@ void GXEnd() {
+   }
+ }
+ 
++#ifdef __vita__
++}
++void vitaWriteStream(const void* data, u32 size) { aurora::gx::fifo::write_data(data, size); }
++extern "C" {
++#endif
+ void GXPosition3f32(f32 x, f32 y, f32 z) {
+   GX_WRITE_F32(x);
+   GX_WRITE_F32(y);
+diff --git a/lib/dolphin/mtx/mtx.c b/lib/dolphin/mtx/mtx.c
+index ba2796d..60ae355 100644
+--- a/lib/dolphin/mtx/mtx.c
++++ b/lib/dolphin/mtx/mtx.c
+@@ -19,6 +19,34 @@ void C_MTXIdentity(Mtx m) {
+   m[2][3] = 0;
+ }
+ 
++#ifdef __ARM_NEON
++#include <arm_neon.h>
++
++void C_MTXCopy(const Mtx src, Mtx dst) {
++  const float32x4_t a = vld1q_f32(src[0]), b = vld1q_f32(src[1]), c = vld1q_f32(src[2]);
++  vst1q_f32(dst[0], a);
++  vst1q_f32(dst[1], b);
++  vst1q_f32(dst[2], c);
++}
++
++static inline float32x4_t concat_row(const f32* a, float32x4_t b0, float32x4_t b1, float32x4_t b2) {
++  const float32x4_t row = vld1q_f32(a);
++  float32x4_t r = vsetq_lane_f32(vgetq_lane_f32(row, 3), vdupq_n_f32(0.f), 3);
++  r = vmlaq_lane_f32(r, b0, vget_low_f32(row), 0);
++  r = vmlaq_lane_f32(r, b1, vget_low_f32(row), 1);
++  return vmlaq_lane_f32(r, b2, vget_high_f32(row), 0);
++}
++
++void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab) {
++  const float32x4_t b0 = vld1q_f32(b[0]), b1 = vld1q_f32(b[1]), b2 = vld1q_f32(b[2]);
++  const float32x4_t r0 = concat_row(a[0], b0, b1, b2);
++  const float32x4_t r1 = concat_row(a[1], b0, b1, b2);
++  const float32x4_t r2 = concat_row(a[2], b0, b1, b2);
++  vst1q_f32(ab[0], r0);
++  vst1q_f32(ab[1], r1);
++  vst1q_f32(ab[2], r2);
++}
++#else
+ void C_MTXCopy(const Mtx src, Mtx dst) {
+   assert(src && "MTXCopy():  NULL MtxPtr 'src' ");
+   assert(dst && "MTXCopy():  NULL MtxPtr 'dst' ");
+@@ -71,6 +99,7 @@ void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab) {
+     C_MTXCopy(mTmp, ab);
+   }
+ }
++#endif
+ 
+ void C_MTXConcatArray(const Mtx a, const Mtx* srcBase, Mtx* dstBase, u32 count) {
+   u32 i;
+diff --git a/lib/gfx/tex_palette_conv.hpp b/lib/gfx/tex_palette_conv.hpp
+index b82bc31..d9ba2ee 100644
+--- a/lib/gfx/tex_palette_conv.hpp
++++ b/lib/gfx/tex_palette_conv.hpp
+@@ -15,6 +15,9 @@ struct ConvRequest {
+   TextureHandle src;
+   TextureHandle dst;
+   TextureHandle tlut;
++#ifdef __vita__
++  bool known = false; // dst has been filled before
++#endif
+ };
+ 
+ void initialize();
+diff --git a/lib/gx/fifo.hpp b/lib/gx/fifo.hpp
+index 0d6a5d8..b654896 100644
+--- a/lib/gx/fifo.hpp
++++ b/lib/gx/fifo.hpp
+@@ -35,7 +35,7 @@ void end_frame() noexcept;
+ // Out-of-line slow path: grows internal buffer then appends data
+ void write_data_grow(const void* data, uint32_t length);
+ 
+-inline void write_data(const void* data, const uint32_t length) {
++[[gnu::always_inline]] inline void write_data(const void* data, const uint32_t length) {
+   if (!detail::sInDisplayList)
+     LIKELY {
+       if (length <= detail::sBufferCapacity - detail::sBufferSize)
+@@ -52,7 +52,7 @@ inline void write_data(const void* data, const uint32_t length) {
+   }
+ }
+ 
+-inline void write_u8(const uint8_t val) {
++[[gnu::always_inline]] inline void write_u8(const uint8_t val) {
+   if (!detail::sInDisplayList)
+     LIKELY {
+       if (detail::sBufferSize < detail::sBufferCapacity)
+diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
+index 9e85609..0775b04 100644
+--- a/lib/gx/gx.hpp
++++ b/lib/gx/gx.hpp
+@@ -427,7 +427,12 @@ struct GXState {
+   std::array<u32, XfRegCount> xfRegCache{};
+   std::bitset<XfRegCount> xfRegValid;
+ 
+-  void clearVtxSizeCache() { lastVtxFmt = GX_MAX_VTXFMT; }
++  u32 vertexGeneration = 1; // Counts changes of how vertices are read
++
++  void clearVtxSizeCache() {
++    lastVtxFmt = GX_MAX_VTXFMT;
++    vertexGeneration++;
++  }
+ };
+ extern GXState g_gxState;
+ struct ShaderInfo;
+@@ -537,7 +542,7 @@ struct ShaderInfo {
+ struct BindGroupRanges {
+   std::array<gfx::Range, MaxIndexAttr> vaRanges{};
+ };
+-void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt) noexcept;
++void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt, bool sameVertices = false) noexcept;
+ wgpu::RenderPipeline build_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout,
+                                     const PipelineOptions& options, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
+                                     wgpu::ShaderModule shader, const char* label) noexcept;
+diff --git a/lib/gx/regs.cpp b/lib/gx/regs.cpp
+index dcec16d..c83968b 100644
+--- a/lib/gx/regs.cpp
++++ b/lib/gx/regs.cpp
+@@ -6,6 +6,10 @@
+ #include <bit>
+ #include <cmath>
+ 
++#ifdef __ARM_NEON
++#include <arm_neon.h>
++#endif
++
+ namespace aurora::gx::fifo {
+ namespace {
+ constexpr Module Log{"aurora::gx::fifo"};
+@@ -685,6 +689,7 @@ void cp_array_stride(u8 addr, u32 value) noexcept {
+   u32 attrIdx = addr - 0xB0 + GX_VA_POS;
+   if (attrIdx < GX_VA_MAX_ATTR) {
+     g_gxState.arrays[attrIdx].stride = static_cast<u8>(value);
++    g_gxState.vertexGeneration++;
+   }
+ }
+ 
+@@ -936,6 +941,29 @@ bool store_xf_f32(f32& dst, u32 bits) noexcept {
+   return true;
+ }
+ 
++// Many of them at once
++bool store_xf_floats(f32* dst, const u8* data, u32 len, std::endian e) noexcept {
++  bool changed = false;
++  u32 i = 0;
++#ifdef __ARM_NEON
++  for (; i + 4 <= len; i += 4) {
++    uint8x16_t raw = vld1q_u8(data + i * 4);
++    if (e == std::endian::big) {
++      raw = vrev32q_u8(raw);
++    }
++    const uint32x4_t value = vreinterpretq_u32_u8(raw);
++    const uint32x4_t diff = veorq_u32(value, vld1q_u32(reinterpret_cast<const u32*>(dst + i)));
++    const uint32x2_t any = vorr_u32(vget_low_u32(diff), vget_high_u32(diff));
++    vst1q_u32(reinterpret_cast<u32*>(dst + i), value);
++    changed |= (vget_lane_u32(any, 0) | vget_lane_u32(any, 1)) != 0;
++  }
++#endif
++  for (; i < len; i++) {
++    changed |= store_xf_f32(dst[i], read_bits<u32>(data + i * 4, e));
++  }
++  return changed;
++}
++
+ } // namespace
+ 
+ // Dispatch
+@@ -965,6 +993,25 @@ void handle_bp(u32 value) noexcept {
+   }
+ }
+ 
++size_t skip_known_bp(const u8* data, size_t size) noexcept {
++  const auto& cache = g_gxState.bpRegCache;
++  if (cache[0xFE] != 0x00FFFFFF) {
++    return 0;
++  }
++  const u8* p = data;
++  for (const u8* const end = data + size; end - p >= 5 && *p == GX_LOAD_BP_REG; p += 5) {
++    u32 value;
++    memcpy(&value, p + 1, 4);
++    value = __builtin_bswap32(value);
++    const u32 id = value >> 24;
++    if (cache[id] != value || id == 0x45 /* draw done */ || id == 0xFE || kBpRegs[id].alwaysHandle ||
++        !g_gxState.bpRegValid.test(id)) {
++      break;
++    }
++  }
++  return p - data;
++}
++
+ void handle_cp(u8 addr, u32 value) noexcept {
+   const RegHandler& reg = kCpRegs[addr];
+   if (!reg.alwaysHandle) {
+@@ -988,10 +1035,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+     CHECK(mtxIdx < MaxPnMtx, "XF: PosMtx copy oob? Should never happen; mtxIdx={}", mtxIdx);
+     CHECK(startOffset == 0 && len == 12, "XF: PosMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
+     f32* flat = reinterpret_cast<f32*>(&g_gxState.pnMtx[mtxIdx].pos);
+-    bool changed = false;
+-    for (u32 i = 0; i < len; i++) {
+-      changed |= store_xf_f32(flat[i], read_bits<u32>(data + i * 4, e));
+-    }
++    const bool changed = store_xf_floats(flat, data, len, e);
+     if (changed) {
+       g_gxState.dirty |= DirtyUniform;
+     }
+@@ -1007,10 +1051,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+           len);
+ 
+     f32* flat = reinterpret_cast<f32*>(&g_gxState.texMtxs[mtxIdx]);
+-    bool changed = false;
+-    for (u32 i = 0; i < len; i++) {
+-      changed |= store_xf_f32(flat[i], read_bits<u32>(data + i * 4, e));
+-    }
++    const bool changed = store_xf_floats(flat, data, len, e);
+     if (changed) {
+       g_gxState.dirty |= DirtyUniform;
+     }
+@@ -1024,12 +1065,31 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+     CHECK(mtxIdx < MaxPnMtx, "XF: NrmMtx copy oob? Should never happen; mtxIdx={}", mtxIdx);
+     CHECK(startOffset == 0 && len == 9, "XF: NrmMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
+     f32* flat = reinterpret_cast<f32*>(&g_gxState.pnMtx[mtxIdx].nrm);
++    // 3x3 source packed into 3x4 storage
+     bool changed = false;
+-    for (u32 i = 0; i < len; i++) {
+-      // 3x3 source packed into 3x4 storage
+-      u32 row = i / 3;
+-      u32 col = i % 3;
+-      changed |= store_xf_f32(flat[row * 4 + col], read_bits<u32>(data + i * 4, e));
++#ifdef __ARM_NEON
++    const bool swap = e == std::endian::big;
++    const auto load = [swap](const u8* p) {
++      const uint8x16_t raw = vld1q_u8(p);
++      return vreinterpretq_u32_u8(swap ? vrev32q_u8(raw) : raw);
++    };
++    const uint32x4_t a = load(data), b = load(data + 12), c4 = load(data + 20);
++    const uint32x4_t c = vextq_u32(c4, c4, 1);  // The last row without reading behind the end
++    u32* out = reinterpret_cast<u32*>(flat);
++    const uint32x4_t mask = {~0u, ~0u, ~0u, 0u};
++    const uint32x4_t differ = vandq_u32(vorrq_u32(vorrq_u32(veorq_u32(a, vld1q_u32(out)), veorq_u32(b, vld1q_u32(out + 4))),
++                                                  veorq_u32(c, vld1q_u32(out + 8))), mask);
++    const uint32x2_t any = vorr_u32(vget_low_u32(differ), vget_high_u32(differ));
++    if (vget_lane_u32(vpmax_u32(any, any), 0)) {
++      vst1q_u32(out, vbslq_u32(mask, a, vld1q_u32(out)));
++      vst1q_u32(out + 4, vbslq_u32(mask, b, vld1q_u32(out + 4)));
++      vst1q_u32(out + 8, vbslq_u32(mask, c, vld1q_u32(out + 8)));
++      g_gxState.dirty |= DirtyUniform;
++    }
++    return true;
++#endif
++    for (u32 row = 0; row < 3; row++) {
++      changed |= store_xf_floats(flat + row * 4, data + row * 12, 3, e);
+     }
+     if (changed) {
+       g_gxState.dirty |= DirtyUniform;
+@@ -1044,10 +1104,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+     CHECK(mtxIdx < MaxPTTexMtx, "XF: PTTexMtx copy oob? Should never happen; mtxIdx={}", mtxIdx);
+     CHECK(startOffset == 0 && len == 12, "XF: PTTexMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
+     f32* flat = reinterpret_cast<f32*>(&g_gxState.ptTexMtxs[mtxIdx]);
+-    bool changed = false;
+-    for (u32 i = 0; i < len; i++) {
+-      changed |= store_xf_f32(flat[i], read_bits<u32>(data + i * 4, e));
+-    }
++    const bool changed = store_xf_floats(flat, data, len, e);
+     if (changed) {
+       g_gxState.dirty |= DirtyUniform;
+     }
+@@ -1063,6 +1120,18 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+           startOffset, len);
+     auto& light = g_gxState.lights[lightIdx];
+     bool changed = false;
++    // The same light again?
++    static u8 last[8][64];
++    static bool known[8];
++    if (startOffset == 0 && len == 16 && e == std::endian::big) {
++      if (known[lightIdx] && memcmp(last[lightIdx], data, 64) == 0) {
++        return true;
++      }
++      memcpy(last[lightIdx], data, 64);
++      known[lightIdx] = true;
++    } else {
++      known[lightIdx] = false;
++    }
+     for (u32 i = 0; i < len; i++) {
+       u32 field = startOffset + i;
+       u32 ival = read_bits<u32>(data + i * 4, e);
+diff --git a/lib/gx/regs.hpp b/lib/gx/regs.hpp
+index ccdff0a..d99b260 100644
+--- a/lib/gx/regs.hpp
++++ b/lib/gx/regs.hpp
+@@ -13,6 +13,8 @@ constexpr u32 reg_get(const u32 reg, const u32 size, const u32 shift) noexcept {
+ }
+ 
+ void handle_bp(u32 value) noexcept;
++// How many bytes at the start are BP writes that change nothing
++size_t skip_known_bp(const u8* data, size_t size) noexcept;
+ void handle_cp(u8 addr, u32 value) noexcept;
+ void handle_xf(u16 addr, std::span<const u8> data) noexcept;
+ 
+diff --git a/lib/gx/texture.cpp b/lib/gx/texture.cpp
+index a56709a..ed5a347 100644
+--- a/lib/gx/texture.cpp
++++ b/lib/gx/texture.cpp
+@@ -377,7 +377,9 @@ gfx::TextureHandle get_tlut_texture(const GXTlutObj_& tlut) {
+     if (cache.tlutTexture.handle && cache.tlutTexture.tlutDataVersion == tlut.tlutDataVersion) {
+       return cache.tlutTexture.handle;
+     }
++#ifndef __vita__ // They get filled again
+     cache.dynamicPaletteTextures.clear();
++#endif
+     for (const u32 texObjId : cache.staticTextureUsers) {
+       if (const auto textureIt = s_textureObjectCaches.find(texObjId); textureIt != s_textureObjectCaches.end()) {
+         const uint64_t replacementId = textureIt->second.replacementId;
+@@ -409,6 +411,9 @@ gfx::TextureHandle resolve_dynamic_palette_texture(const GXTexObj_& obj, const G
+   tlutCache.lastUsedFrame = s_frameCount;
+   auto& entry = tlutCache.dynamicPaletteTextures[make_dynamic_palette_key(obj, source)];
+   entry.lastUsedFrame = s_frameCount;
++#ifdef __vita__
++  const bool known = static_cast<bool>(entry.handle);
++#endif
+   if (!entry.handle) {
+     // Use source size instead of target (logical) size.
+     entry.handle = gfx::new_conv_texture(source.handle->size.width, source.handle->size.height, GX_TF_RGBA8,
+@@ -421,6 +426,9 @@ gfx::TextureHandle resolve_dynamic_palette_texture(const GXTexObj_& obj, const G
+         .src = source.handle,
+         .dst = entry.handle,
+         .tlut = tlutHandle,
++#ifdef __vita__
++        .known = known,
++#endif
+     });
+     entry.sourceRevision = source.revision;
+     entry.tlutDataVersion = tlut.tlutDataVersion;
+diff --git a/lib/gx/texture.hpp b/lib/gx/texture.hpp
+index 29c9a48..afb475c 100644
+--- a/lib/gx/texture.hpp
++++ b/lib/gx/texture.hpp
+@@ -24,8 +24,8 @@ struct TextureStats {
+ const TextureStats& texture_stats() noexcept;
+ 
+ namespace texture {
+-constexpr uint64_t ContentCacheBudgetBytes = 128ull * 1024ull * 1024ull;
+-constexpr uint64_t ObjectCacheIdleFrames = 600;
++constexpr uint64_t ContentCacheBudgetBytes = (sizeof(void*) == 4 ? 32ull : 128ull) * 1024ull * 1024ull;
++constexpr uint64_t ObjectCacheIdleFrames = sizeof(void*) == 4 ? 150 : 600;
+ constexpr bool AsyncTextureReplacements = true;
+ constexpr uint32_t ReplacementThumbnailDim = 64;
+ constexpr uint64_t ReplacementPublishBudgetBytes = 12ull * 1024ull * 1024ull;
+diff --git a/lib/internal.hpp b/lib/internal.hpp
+index d1adb6c..2f4f93a 100644
+--- a/lib/internal.hpp
++++ b/lib/internal.hpp
+@@ -367,7 +367,7 @@ public:
+ 
+   template <typename T>
+     requires(std::is_arithmetic_v<T>)
+-  T read() noexcept {
++  [[gnu::always_inline]] inline T read() noexcept {
+     const auto bytes = take(sizeof(T));
+     return read_bits<T>(bytes.data());
+   }
+@@ -383,7 +383,7 @@ public:
+     return true;
+   }
+ 
+-  std::span<const uint8_t> take(size_t count) noexcept {
++  [[gnu::always_inline]] inline std::span<const uint8_t> take(size_t count) noexcept {
+     AURORA_ASSERT(can_read(count), "Reader overrun: need {} bytes at offset {}, have {}", count, mPosition,
+                   remaining());
+     const std::span bytes{mData + mPosition, count};
+@@ -415,7 +415,7 @@ public:
+ private:
+   static constexpr aurora::Module Log{"aurora::reader"};
+ 
+-  [[nodiscard]] bool can_read(size_t count) const noexcept { return mPosition <= mSize && count <= mSize - mPosition; }
++  [[nodiscard, gnu::always_inline]] inline bool can_read(size_t count) const noexcept { return mPosition <= mSize && count <= mSize - mPosition; }
+ 
+   const uint8_t* mData;
+   size_t mSize;

@@ -772,9 +772,11 @@ int mDoMch_Create() {
     uintptr_t arenaHi = (uintptr_t)OSGetArenaHi();
     uintptr_t arenaLo = (uintptr_t)OSGetArenaLo();
 
+#ifndef __vita__  // Addresses mean nothing here
     if (arenaHi > 0x81800000 && arenaHi - 0x1800000 > arenaLo) {
         OSSetArenaHi((void*)(arenaHi - 0x1800000));
     }
+#endif
     #endif
 
     u32 arenaSize = ((uintptr_t)OSGetArenaHi() - (uintptr_t)OSGetArenaLo()) - 0xF0;
@@ -862,7 +864,11 @@ int mDoMch_Create() {
 #endif
     archiveHeapSize *= 2;
     j2dHeapSize *= 2;
+#ifdef __vita__
+    gameHeapSize *= 4;  // 32 bit pointers, and 512 MB for the whole system
+#else
     gameHeapSize *= 20; // NOTE: increased from 2 to 20 to try to solve heap alloc crashes. maybe do a better fix later
+#endif
 #endif
 
     JFWSystem::setSysHeapSize(arenaSize);

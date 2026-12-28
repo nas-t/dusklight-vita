@@ -1920,6 +1920,26 @@ void dMap_c::_move(f32 i_centerX, f32 i_centerZ, int i_roomNo, f32 param_3) {
 
 void dMap_c::_draw() {
     if (mStayRoomNo >= 0 && field_0x8d != 0) {
+#ifdef __vita__
+        // Drawing it takes the GPU 4 to 14 ms. Its texture stays, so while nobody can see a difference it does not get a new one
+        // for each picture.
+        static struct {
+            const void* image;
+            f32 x, z, scale, playerX, playerZ;
+            int room, floor, age;
+            s16 angle;
+        } last;
+        const fopAc_ac_c* const player = dComIfGp_getPlayer(0);
+        const f32 px = player ? player->current.pos.x : 0.0f, pz = player ? player->current.pos.z : 0.0f;
+        const s16 angle = player ? player->shape_angle.y : 0;
+        const int floor = dMapInfo_c::getNowStayFloorNo();
+        const bool other = last.image != mImage_p || last.scale != field_0x58 || last.room != mStayRoomNo || last.floor != floor || !isDraw();
+        const bool moved = last.x != mCenterX || last.z != mCenterZ || last.playerX != px || last.playerZ != pz || last.angle != angle;
+        if (!other && ++last.age < (moved ? 3 : 12)) {
+            return;
+        }
+        last = {mImage_p, mCenterX, mCenterZ, field_0x58, px, pz, mStayRoomNo, floor, 0, angle};
+#endif
         entry(mCenterX, mCenterZ, field_0x58, mStayRoomNo, dMapInfo_c::getNowStayFloorNo());
 #if DEBUG
         field_0x91 = 0;

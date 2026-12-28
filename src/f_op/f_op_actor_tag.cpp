@@ -8,11 +8,21 @@
 
 DUSK_GAME_DATA node_list_class g_fopAcTg_Queue = {NULL, NULL, 0};
 
+#ifdef __vita__
+u32 g_fopAcTg_changes = 0;  // For what remembers actors
+#endif
+
 int fopAcTg_ToActorQ(create_tag_class* i_createTag) {
+#ifdef __vita__
+    g_fopAcTg_changes++;
+#endif
     return cTg_Addition(&g_fopAcTg_Queue, i_createTag);
 }
 
 void fopAcTg_ActorQTo(create_tag_class* i_createTag) {
+#ifdef __vita__
+    g_fopAcTg_changes++;
+#endif
     int _ = cTg_SingleCutFromTree(i_createTag);
 }
 

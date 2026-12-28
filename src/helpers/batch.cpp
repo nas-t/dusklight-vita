@@ -68,6 +68,24 @@ void decode_leaf_template(const u8* dl, u32 size, LeafTemplate& out) {
     if (reader.failed()) {
         DuskLog.fatal("decode_leaf_template: failed to walk display list");
     }
+#ifdef __vita__
+    out.uniqueCount = 0;
+    for (u32 i = 0; i < out.vtxCount; i++) {
+        const auto& v = out.vtx[i];
+        u32 k = 0;
+        for (; k < out.uniqueCount; k++) {
+            const auto& u = out.unique[k];
+            if (u.pos == v.pos && u.nrm == v.nrm && u.clr == v.clr && u.tex == v.tex) {
+                break;
+            }
+        }
+        if (k == out.uniqueCount) {
+            out.unique[out.uniqueCount++] = v;
+        }
+        out.indices[i] = k;
+    }
+    DuskLog.info("leaf template: {} corners, {} of them different", out.vtxCount, out.uniqueCount);
+#endif
 }
 
 }  // namespace batch

@@ -307,9 +307,68 @@ void dBgS_Acch::LineCheck(dBgS& bgs) {
     }
 }
 
+#ifdef __vita__
+// Everything the result depends on, 0 if something that moves is touched
+u32 dBgS_Acch::stillKey(dBgS& bgs) const {
+    const auto moves = [&](const cBgS_PolyInfo& poly) {
+        if (!poly.ChkBgIndex()) return false;
+        const auto& element = bgs.m_chk_element[poly.GetBgIndex()];
+        return !element.ChkUsed() || element.m_bgw_base_ptr->ChkMoveBg();
+    };
+    if (((m_flags & FLAG_GROUND_HIT) && moves(m_gnd)) || ((m_flags & FLAG_ROOF_HIT) && moves(m_roof))) return 0;
+    u64 key = 14695981039346656037ull;
+    const auto add = [&](const void* data, u32 words) {
+        for (u32 i = 0; i < words; i++) {
+            u32 value;
+            __builtin_memcpy(&value, (const u8*)data + i * 4, 4);
+            key = (key ^ value) * 1099511628211ull;
+            key ^= key >> 29;
+        }
+    };
+    add(pm_pos, 3);
+    add(pm_old_pos, 3);
+    if (pm_speed) add(pm_speed, 3);
+    add(&m_flags, 1);
+    add(&m_gnd_chk_offset, 1);
+    add(&m_roof_crr_height, 1);
+    add(&m_wtr_chk_offset, 1);
+    for (int i = 0; i < m_tbl_size; i++) {
+        const auto& circle = pm_acch_cir[i];
+        if ((circle.m_flags & dBgS_AcchCir::FLAG_WALL_HIT) && moves(circle)) return 0;
+        add(&circle.m_flags, 1);
+        add(&circle.m_wall_h, 3);
+    }
+    const u32 folded = key ^ key >> 32;
+    return folded ? folded : 1;
+}
+#endif
+
 void dBgS_Acch::CrrPos(dBgS& bgs) {
     bool bvar9;
     if (!(m_flags & 1)) {
+#ifdef __vita__
+        // Pumpkins, rupees and people that stand around: the same again gives the same. Every fourth time it is checked.
+        const u32 key = stillKey(bgs);
+        if (key != 0 && key == still_key) {
+            if (++still_count > 2 && (still_count & 3) != 0) {
+                *pm_pos = still_pos;
+                if (pm_speed) *pm_speed = still_speed;
+                return;
+            }
+        } else {
+            still_key = key;
+            still_count = 0;
+        }
+        const struct Keep {
+            dBgS_Acch& self;
+            u32 flags;
+            ~Keep() {
+                self.still_pos = *self.pm_pos;
+                if (self.pm_speed) self.still_speed = *self.pm_speed;
+                if (self.m_flags != flags) self.still_count = 0;  // Not settled
+            }
+        } keep{*this, m_flags};
+#endif
         JUT_ASSERT(792, pm_pos != NULL);
         JUT_ASSERT(793, pm_old_pos != NULL);
 

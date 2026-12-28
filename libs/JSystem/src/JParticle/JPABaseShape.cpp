@@ -508,9 +508,51 @@ static projectionFunc p_prj[3] = {
 };
 
 #if TARGET_PC
+#ifdef __vita__
+#include <arm_neon.h>
+void vitaWriteStream(const void* data, u32 size);
+#endif
+
 static void emit_batch_quad(JPAEmitterWorkData* work, const ParticleDrawCtx* ctx,
                             const Mtx posMtx) {
     const JPAResource::BatchInfo& info = work->mpRes->mBatchInfo;
+
+#ifdef __vita__
+    // The same as below, written as a whole
+    const float32x4x4_t columns = [&] {
+        const float32x4x2_t a = vtrnq_f32(vld1q_f32(posMtx[0]), vld1q_f32(posMtx[1]));
+        const float32x4x2_t b = vtrnq_f32(vld1q_f32(posMtx[2]), vdupq_n_f32(0.0f));
+        return float32x4x4_t{{vcombine_f32(vget_low_f32(a.val[0]), vget_low_f32(b.val[0])),
+                              vcombine_f32(vget_low_f32(a.val[1]), vget_low_f32(b.val[1])),
+                              vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0])),
+                              vcombine_f32(vget_high_f32(a.val[1]), vget_high_f32(b.val[1]))}};
+    }();
+    u32 out[8 * 7 + 1];
+    u32* o = out;
+    u32 clr0, clr1;
+    memcpy(&clr0, &ctx->clr0, 4);
+    memcpy(&clr1, &ctx->clr1, 4);
+    const f32 (*const tm)[4] = ctx->texMtx;
+    for (int i = 0; i < info.vtxCount; i++) {
+        float32x4_t pos = vmlaq_n_f32(columns.val[3], columns.val[0], info.vtxPos[i][0]);
+        pos = vmlaq_n_f32(pos, columns.val[1], info.vtxPos[i][1]);
+        pos = vmlaq_n_f32(pos, columns.val[2], info.vtxPos[i][2]);
+        vst1q_u8(reinterpret_cast<u8*>(o), vrev32q_u8(vreinterpretq_u8_f32(pos)));
+        o += 3;
+        if (ctx->useClr0) *o++ = clr0;
+        if (ctx->useClr1) *o++ = clr1;
+        float32x2_t uv = vld1_f32(info.vtxUv[i]);
+        if (ctx->useTexMtx) {
+            const f32 s = info.vtxUv[i][0], t = info.vtxUv[i][1];
+            const f32 moved[2] = {tm[0][0] * s + tm[0][1] * t + tm[0][3], tm[1][0] * s + tm[1][1] * t + tm[1][3]};
+            uv = vld1_f32(moved);
+        }
+        vst1_u8(reinterpret_cast<u8*>(o), vrev32_u8(vreinterpret_u8_f32(uv)));
+        o += 2;
+    }
+    vitaWriteStream(out, (o - out) * 4);
+    return;
+#endif
 
     for (int i = 0; i < info.vtxCount; i++) {
         Vec localPos = {info.vtxPos[i][0], info.vtxPos[i][1], info.vtxPos[i][2]};

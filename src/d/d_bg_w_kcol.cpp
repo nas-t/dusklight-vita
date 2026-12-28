@@ -814,6 +814,11 @@ void dBgWKCol::ShdwDraw(cBgS_ShdwDraw* param_0) {
                                         Vec cross2_spB0;
 
                                         if (!ChkShdwDrawThrough(&polyCode_sp108)) {
+#ifdef __vita__
+                                            if (param_0->mWants != nullptr && !param_0->mWants(param_0, GetTriPla(p_prismList[0]))) {
+                                                continue;
+                                            }
+#endif
                                             prismData_sp20 = getPrismData(p_prismList[0]);
 
                                             sp11C[0] =

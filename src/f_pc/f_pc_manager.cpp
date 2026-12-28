@@ -4,6 +4,7 @@
  */
 
 #include "f_pc/f_pc_manager.h"
+#include "helpers/vita_jobs.h"
 #include "SSystem/SComponent/c_API_graphic.h"
 #include "SSystem/SComponent/c_lib.h"
 #include "Z2AudioLib/Z2SoundMgr.h"
@@ -27,6 +28,15 @@
 #include "m_Do/m_Do_graphic.h"
 
 #include <tracy/Tracy.hpp>
+#endif
+
+#ifdef __vita__
+bool dMw_isCapturePending();
+
+namespace vita {
+bool moreSteps = false;      // Another step of the game follows before the next picture
+bool drawDiscarded = false;  // So what is drawn now is never seen
+}
 #endif
 
 void fpcM_Draw(void* i_proc) {
@@ -82,6 +92,9 @@ void fpcM_Management(fpcM_ManagementFunc i_preExecuteFn, fpcM_ManagementFunc i_p
             cAPIGph_Painter();
             IF_DUSK_BLOCK_END
 
+#ifdef __vita__
+            vita::jobs::waitAll();  // From here on the things they read may change
+#endif
             if (!dPa_control_c::isStatus(1)) {
                 fpcDt_Handler();
             } else {
@@ -105,7 +118,13 @@ void fpcM_Management(fpcM_ManagementFunc i_preExecuteFn, fpcM_ManagementFunc i_p
             }
 
             if (!fapGm_HIO_c::isCaptureScreen() || fapGm_HIO_c::getCaptureScreenDivH() != 1) {
+#ifdef __vita__
+                vita::drawDiscarded = vita::moreSteps && !dMw_isCapturePending();
+#endif
                 fpcDw_Handler((fpcDw_HandlerFuncFunc)fpcM_DrawIterater, (fpcDw_HandlerFunc)fpcM_Draw);
+#ifdef __vita__
+                vita::drawDiscarded = false;
+#endif
             }
 
             IF_DUSK(dComIfGp_drawSimpleModel());

@@ -1,0 +1,438 @@
+diff --git a/source/backend.h b/source/backend.h
+index 0dca20c..16e15dd 100644
+--- a/source/backend.h
++++ b/source/backend.h
+@@ -148,14 +148,26 @@ BACKEND_CALL void backend_set_viewport(float xOffset, float xScale, float yOffse
+ 	vglSetViewport(gxm_context, xOffset, xScale, yOffset, yScale, zOffset, zScale);
+ }
+ 
++/* ---- Where the time goes ---- */
++
++// begin scene, end scene, vertex uniforms, fragment uniforms, draw, finish
++extern unsigned int vgl_backend_us[6], vgl_backend_calls[6];
++#define BACKEND_TIMED(i, ...) \
++	unsigned int t_ = sceKernelGetProcessTimeLow(); \
++	int r_ = __VA_ARGS__; \
++	vgl_backend_us[i] += sceKernelGetProcessTimeLow() - t_; \
++	vgl_backend_calls[i]++;
++
+ /* ---- Programs and resources for the next draws ---- */
+ 
+ BACKEND_CALL int backend_reserve_fragment_default_uniforms(void **uniformBuffer) {
+-	return sceGxmReserveFragmentDefaultUniformBuffer(gxm_context, uniformBuffer);
++	BACKEND_TIMED(3, sceGxmReserveFragmentDefaultUniformBuffer(gxm_context, uniformBuffer))
++	return r_;
+ }
+ 
+ BACKEND_CALL int backend_reserve_vertex_default_uniforms(void **uniformBuffer) {
+-	return sceGxmReserveVertexDefaultUniformBuffer(gxm_context, uniformBuffer);
++	BACKEND_TIMED(2, sceGxmReserveVertexDefaultUniformBuffer(gxm_context, uniformBuffer))
++	return r_;
+ }
+ 
+ BACKEND_CALL void backend_set_fragment_program(const SceGxmFragmentProgram *fragmentProgram) {
+@@ -201,7 +213,8 @@ BACKEND_CALL int backend_set_visibility_buffer(void *bufferBase, unsigned int st
+ /* ---- Draws ---- */
+ 
+ BACKEND_CALL int backend_draw(SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, const void *indexData, unsigned int indexCount) {
+-	return sceGxmDraw(gxm_context, primType, indexType, indexData, indexCount);
++	BACKEND_TIMED(4, sceGxmDraw(gxm_context, primType, indexType, indexData, indexCount))
++	return r_;
+ }
+ 
+ BACKEND_CALL int backend_draw_instanced(SceGxmPrimitiveType primType, SceGxmIndexFormat indexType, const void *indexData, unsigned int indexCount, unsigned int indexWrap) {
+@@ -393,7 +406,8 @@ BACKEND_CALL volatile unsigned int *backend_get_notification_region(void) {
+ }
+ 
+ BACKEND_CALL int backend_notification_wait(const SceGxmNotification *notification) {
+-	return sceGxmNotificationWait(notification);
++	BACKEND_TIMED(5, sceGxmNotificationWait(notification))
++	return r_;
+ }
+ 
+ /* ---- Diagnostics ---- */
+diff --git a/source/gxm.c b/source/gxm.c
+index 832b268..9abd5c6 100644
+--- a/source/gxm.c
++++ b/source/gxm.c
+@@ -213,7 +213,7 @@ render_target *get_free_render_target(int w, int h, SceGxmMultisampleMode sample
+ 			r = &rt_list[i];
+ 		}
+ 	}
+-	sceGxmFinish(gxm_context);
++	{ BACKEND_TIMED(5, (sceGxmFinish(gxm_context), 0)) (void)r_; }
+ 	sceGxmDestroyRenderTarget(r->rt);
+ 	r->max_refs = w > MAX_SHARED_RT_SIZE ? 1 : MAX_SCENES_PER_FRAME;
+ 	int res = setup_render_target(&r->rt, w, h, r->max_refs, samples);
+@@ -548,10 +548,39 @@ void start_shader_patcher(void) {
+ #endif
+ }
+ 
++unsigned int vgl_backend_us[6], vgl_backend_calls[6];
++
++// With vgl_scene_trace the GPU does one scene after the other, and the time of each is noted
++int vgl_scene_trace = 0;
++unsigned int vgl_scene_count = 0;
++struct vgl_scene_entry {
++	unsigned short width, height;
++	unsigned int draws, us, tag, state;
++} vgl_scenes[512];
++unsigned int vgl_scene_tag = 0, vgl_scene_state = 0;
++static unsigned short trace_width, trace_height; // Of the open scene
++static GLboolean needs_scene_reset;
++void vglTraceSplit(void); // The next draw gets a scene of its own
++
+ static inline __attribute__((always_inline)) void scene_end(void) {
+ 	// Ends current gxm scene
+ 	query_fence.value++;
+-	sceGxmEndScene(gxm_context, NULL, &query_fence);
++	BACKEND_TIMED(1, sceGxmEndScene(gxm_context, NULL, &query_fence))
++	(void)r_;
++	if (vgl_scene_trace) {
++		static unsigned int draws_before = 0;
++		sceGxmFinish(gxm_context);
++		if (vgl_scene_count < 512) {
++			struct vgl_scene_entry *e = &vgl_scenes[vgl_scene_count++];
++			e->width = trace_width;
++			e->height = trace_height;
++			e->tag = vgl_scene_tag;
++			e->state = vgl_scene_state;
++			e->draws = vgl_backend_calls[4] - draws_before;
++			e->us = sceKernelGetProcessTimeLow() - t_;
++		}
++		draws_before = vgl_backend_calls[4];
++	}
+ #ifndef HAVE_GAME_OS
+ 	if (system_app_mode && vsync_interval) {
+ 		sceDisplayWaitVblankStartMulti(vsync_interval);
+@@ -560,44 +589,25 @@ static inline __attribute__((always_inline)) void scene_end(void) {
+ }
+ 
+ static framebuffer *display_fb = NULL; // Draws right into the buffer that is shown next
+-texture *vgl_display_tex = NULL; // Its texture
+-static void *display_tex_data; // The texture's own memory
+ 
++// Has to be called again after each vglSwapBuffers. The texture of the framebuffer must be a linear one with the
++// size and the format of the display. Its own memory is not used anymore.
+ GLboolean vglUseDisplayBuffer(GLuint id) {
+ 	framebuffer *fb = (framebuffer *)id;
+-	vgl_release_display_buffer();
+ 	if (!fb || !fb->tex || system_app_mode || fb->width != DISPLAY_WIDTH || fb->height != DISPLAY_HEIGHT || msaa_mode != SCE_GXM_MULTISAMPLE_NONE ||
+ 		sceGxmTextureGetType(&fb->tex->gxm_tex) != SCE_GXM_TEXTURE_LINEAR || sceGxmColorSurfaceGetFormat(&fb->colorbuffer) != SCE_GXM_COLOR_FORMAT_A8B8G8R8 ||
+ 		sceGxmColorSurfaceGetStrideInPixels(&fb->colorbuffer) != DISPLAY_STRIDE) {
+ 		return GL_FALSE;
+ 	}
++	void *data = gxm_color_surfaces_addr[gxm_back_buffer_index];
++	fb->tex->data = data;
++	sceGxmTextureSetData(&fb->tex->gxm_tex, data);
++	sceGxmColorSurfaceSetData(&fb->colorbuffer, data);
+ 	display_fb = fb;
+-	vgl_display_tex = fb->tex;
+-	display_tex_data = fb->tex->data;
+-	fb->tex->data = gxm_color_surfaces_addr[gxm_back_buffer_index];
+-	sceGxmTextureSetData(&fb->tex->gxm_tex, fb->tex->data);
+-	sceGxmColorSurfaceSetData(&fb->colorbuffer, fb->tex->data);
+-	fb->data = fb->tex->data;
+ 	dirty_framebuffer = GL_TRUE;
+ 	return GL_TRUE;
+ }
+ 
+-// Gives the texture its own memory back
+-void vgl_release_display_buffer(void) {
+-	if (!vgl_display_tex) {
+-		return;
+-	}
+-	vgl_display_tex->data = display_tex_data;
+-	sceGxmTextureSetData(&vgl_display_tex->gxm_tex, display_tex_data);
+-	if (display_fb->tex == vgl_display_tex) {
+-		sceGxmColorSurfaceSetData(&display_fb->colorbuffer, display_tex_data);
+-		display_fb->data = display_tex_data;
+-	}
+-	display_fb = NULL;
+-	vgl_display_tex = NULL;
+-	dirty_framebuffer = GL_TRUE;
+-}
+-
+ void scene_reset(void) {
+ 	scene_not_flushed = GL_TRUE;
+ 	
+@@ -639,6 +649,8 @@ void scene_reset(void) {
+ #endif
+ 		// Starting drawing scene
+ 		is_rendering_display = !active_write_fb;
++		trace_width = active_write_fb ? active_write_fb->width : DISPLAY_WIDTH;
++		trace_height = active_write_fb ? active_write_fb->height : DISPLAY_HEIGHT;
+ 		if (is_rendering_display) { // Default framebuffer is used
+ #ifndef HAVE_GAME_OS
+ 			if (system_app_mode) {
+@@ -647,11 +659,12 @@ void scene_reset(void) {
+ 				gxm_back_buffer_index = (shared_fb_info.index + 1) % 2;
+ 			}
+ #endif
+-			int r = sceGxmBeginScene(gxm_context, 0, gxm_render_target,
++			BACKEND_TIMED(0, sceGxmBeginScene(gxm_context, 0, gxm_render_target,
+ 				NULL, NULL,
+ 				gxm_sync_objects[gxm_back_buffer_index],
+ 				&gxm_color_surfaces[gxm_back_buffer_index],
+-				&gxm_depth_stencil_surface);
++				&gxm_depth_stencil_surface))
++			int r = r_;
+ #ifdef LOG_ERRORS
+ 			if (r) {
+ 				vgl_log("%s:%d Scene reset failed due to sceGxmBeginScene erroring (%s) on display.\n", __FILE__, __LINE__, get_gxm_error_literal(r));
+@@ -686,7 +699,7 @@ void scene_reset(void) {
+ #ifdef HAVE_SHARED_RENDERTARGETS
+ 				active_write_fb->target = (SceGxmRenderTarget *)get_free_render_target(active_write_fb->width, active_write_fb->height, VGL_FRAMEBUFFER_MSAA(active_write_fb));
+ #else
+-				int r = setup_render_target(&active_write_fb->target, active_write_fb->width, active_write_fb->height, gxm_fbo_rt_size, VGL_FRAMEBUFFER_MSAA(active_write_fb));
++				int r = setup_render_target(&active_write_fb->target, active_write_fb->width, active_write_fb->height, gxm_fbo_rt_size > 1 ? (active_write_fb->width >= 600 ? gxm_fbo_rt_size : (gxm_fbo_rt_size + 1) / 2) : 1, VGL_FRAMEBUFFER_MSAA(active_write_fb));
+ #ifdef LOG_ERRORS
+ 				if (r) {
+ 					vgl_log("%s:%d Failed to create a rendertarget of size %dx%d for framebuffer 0x%08X (%s).\n", __FILE__, __LINE__, active_write_fb->width, active_write_fb->height, active_write_fb, get_gxm_error_literal(r));
+@@ -712,9 +725,11 @@ void scene_reset(void) {
+ #ifdef RECYCLE_RENDERTARGETS
+ 			fbo_rt->last_frame = vgl_framecount;
+ #endif
+-			int r = sceGxmBeginScene(gxm_context, 0, fbo_rt->rt, NULL, NULL, active_write_fb == display_fb ? gxm_sync_objects[gxm_back_buffer_index] : NULL, &active_write_fb->colorbuffer, &active_write_fb->depthbuffer);
++			BACKEND_TIMED(0, sceGxmBeginScene(gxm_context, 0, fbo_rt->rt, NULL, NULL, NULL, &active_write_fb->colorbuffer, &active_write_fb->depthbuffer))
++			int r = r_;
+ #else
+-			int r = sceGxmBeginScene(gxm_context, 0, active_write_fb->target, NULL, NULL, active_write_fb == display_fb ? gxm_sync_objects[gxm_back_buffer_index] : NULL, &active_write_fb->colorbuffer, &active_write_fb->depthbuffer);
++			BACKEND_TIMED(0, sceGxmBeginScene(gxm_context, 0, active_write_fb->target, NULL, NULL, active_write_fb == display_fb ? gxm_sync_objects[gxm_back_buffer_index] : NULL, &active_write_fb->colorbuffer, &active_write_fb->depthbuffer))
++			int r = r_;
+ #endif	
+ #ifdef LOG_ERRORS
+ 			if (r) {
+@@ -755,12 +770,16 @@ void scene_reset(void) {
+ 	}
+ }
+ 
++void vglTraceSplit(void) {
++	needs_scene_reset = GL_TRUE;
++}
++
+ GLboolean is_scene_open(void) {
+ 	return needs_end_scene;
+ }
+ 
+ void wait_for_gpu(void) {
+-	sceGxmFinish(gxm_context);
++	{ BACKEND_TIMED(5, (sceGxmFinish(gxm_context), 0)) (void)r_; }
+ }
+ 
+ void wait_for_transfers(void) {
+@@ -778,7 +797,7 @@ void finish_rendering_to(texture *tex) {
+ 		needs_end_scene = GL_FALSE;
+ 		needs_scene_reset = GL_TRUE;
+ 	}
+-	sceGxmFinish(gxm_context);
++	{ BACKEND_TIMED(5, (sceGxmFinish(gxm_context), 0)) (void)r_; }
+ 	tex->target_frame = OBJ_NOT_USED;
+ }
+ 
+@@ -1018,7 +1037,6 @@ void vglSwapBuffers(GLboolean has_commondialog) {
+ #ifdef HAVE_CPU_TRACER
+ 		sceRazorCpuSync();
+ #endif
+-		vgl_release_display_buffer();
+ 		gxm_front_buffer_index = gxm_back_buffer_index;
+ 		gxm_back_buffer_index = (gxm_back_buffer_index + 1) % gxm_display_buffer_count;
+ 	}
+@@ -1026,7 +1044,7 @@ void vglSwapBuffers(GLboolean has_commondialog) {
+ 	
+ 	// Perform resolution change if there's one pending
+ 	if (NEW_DISPLAY_WIDTH) {
+-		sceGxmFinish(gxm_context);
++		{ BACKEND_TIMED(5, (sceGxmFinish(gxm_context), 0)) (void)r_; }
+ 		if (!system_app_mode) {
+ 			sceGxmDisplayQueueFinish(); // Finished frames may still wait to be shown
+ 		}
+@@ -1045,11 +1063,6 @@ void vglSwapBuffers(GLboolean has_commondialog) {
+ 		update_scissor_test_uniforms();
+ 		create_display_render_target();
+ 		init_display_color_surfaces(GL_TRUE);
+-#ifndef DEPTH_STENCIL_HACK
+-		vgl_free(gxm_depth_stencil_surface.depthData);
+-		vgl_free(gxm_depth_stencil_surface.stencilData);
+-#endif
+-		init_display_depth_stencil_surfaces(); // sceGxm refuses to draw if they are smaller than the display
+ 		NEW_DISPLAY_WIDTH = 0;
+ 	}
+ 
+@@ -1066,7 +1079,7 @@ void glFinish(void) {
+ 		needs_scene_reset = GL_TRUE;
+ 	}
+ 	scene_not_flushed = GL_FALSE;
+-	sceGxmFinish(gxm_context);
++	{ BACKEND_TIMED(5, (sceGxmFinish(gxm_context), 0)) (void)r_; }
+ 
+ #ifdef HAVE_GC_ON_FINISH
+ 	drain_garbage_collector();
+diff --git a/source/shader_draw.c b/source/shader_draw.c
+index 6f3f2d6..57ac72e 100644
+--- a/source/shader_draw.c
++++ b/source/shader_draw.c
+@@ -1352,9 +1352,6 @@ GLboolean vglProgramVertexLayout(GLuint prog, const vglVertexField *fields, int
+ 		if (!param) {
+ 			continue; // The compiler has removed it
+ 		}
+-		if (n == VERTEX_ATTRIBS_NUM) {
+-			return GL_FALSE;
+-		}
+ 		attributes[n].streamIndex = 0;
+ 		attributes[n].offset = fields[i].offset;
+ 		attributes[n].format = fields[i].format;
+@@ -1369,20 +1366,16 @@ GLboolean vglProgramVertexLayout(GLuint prog, const vglVertexField *fields, int
+ 
+ static float direct_viewport[6];
+ 
+-void vglDirectViewport(float x_center, float x_half, float y_center, float y_half, float z_center, float z_half) {
+-	THREAD_SAFE()
+-
++void vglDirectViewport(float x_center, float x_scale_, float y_center, float y_scale_, float z_center, float z_scale_) {
+ 	direct_viewport[0] = x_center;
+-	direct_viewport[1] = x_half;
++	direct_viewport[1] = x_scale_;
+ 	direct_viewport[2] = y_center;
+-	direct_viewport[3] = y_half;
++	direct_viewport[3] = y_scale_;
+ 	direct_viewport[4] = z_center;
+-	direct_viewport[5] = z_half;
++	direct_viewport[5] = z_scale_;
+ }
+ 
+ void vglDrawProgramDirect(GLuint prog, const void *vertices, const uint16_t *indices, GLsizei count, const void *vert_uniforms, GLsizei vert_size, const void *frag_uniforms, GLsizei frag_size) {
+-	THREAD_SAFE()
+-
+ 	if (count < 3 || no_polygons_mode) {
+ 		return;
+ 	}
+@@ -1393,14 +1386,8 @@ void vglDrawProgramDirect(GLuint prog, const void *vertices, const uint16_t *ind
+ 
+ 	for (int i = 0; i < p->max_frag_texunit_idx; i++) {
+ 		if (p->frag_texunits[i]) {
+-			uint8_t tex_type = p->frag_texunits[i]->type == UNIFORM_CUBE_SAMPLER ? 2 : vgl_tex2d_override;
+-			texture *tex = &texture_slots[texture_units[(int)p->frag_texunits[i]->sampler_index].tex_id[tex_type]];
+-#ifdef HAVE_TEX_CACHE
+-			restore_tex_cache(tex);
+-#endif
+-#ifndef TEXTURES_SPEEDHACK
++			texture *tex = &texture_slots[texture_units[(int)p->frag_texunits[i]->sampler_index].tex_id[vgl_tex2d_override]];
+ 			tex->last_frame = vgl_framecount;
+-#endif
+ 			SceGxmTexture tmp_tex;
+ 			backend_set_fragment_texture(i, vglGetShaderTexture(&tex->gxm_tex, &tmp_tex));
+ 		}
+@@ -1408,16 +1395,15 @@ void vglDrawProgramDirect(GLuint prog, const void *vertices, const uint16_t *ind
+ 
+ 	if (p->vshader->unif_buf_size) {
+ 		void *buffer = vglReserveVertexUniformBuffer(p->vshader->unif_buf_size);
+-		vgl_fast_memcpy(buffer, vert_uniforms, vert_size < p->vshader->unif_buf_size ? vert_size : p->vshader->unif_buf_size);
++		__builtin_memcpy(buffer, vert_uniforms, vert_size < p->vshader->unif_buf_size ? vert_size : p->vshader->unif_buf_size);
+ 	}
+ 	if (p->fshader->unif_buf_size) {
+ 		void *buffer = vglReserveFragmentUniformBuffer(p->fshader->unif_buf_size);
+-		vgl_fast_memcpy(buffer, frag_uniforms, frag_size < p->fshader->unif_buf_size ? frag_size : p->fshader->unif_buf_size);
++		__builtin_memcpy(buffer, frag_uniforms, frag_size < p->fshader->unif_buf_size ? frag_size : p->fshader->unif_buf_size);
+ 	}
+ 	dirty_shader_vert_unifs = dirty_shader_frag_unifs = GL_TRUE; // For the next ordinary draw
+ 
+ 	backend_set_viewport(direct_viewport[0], direct_viewport[1], direct_viewport[2], direct_viewport[3], direct_viewport[4], direct_viewport[5]);
+ 	backend_set_vertex_stream(0, vertices);
+ 	backend_draw(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, count - count % 3);
+-	backend_set_viewport(x_port, x_scale, y_port, y_scale, z_port, z_scale); // The one of glViewport
+ }
+diff --git a/source/shared.h b/source/shared.h
+index 45e157a..f26c227 100644
+--- a/source/shared.h
++++ b/source/shared.h
+@@ -296,9 +296,6 @@ extern int NEW_DISPLAY_HEIGHT; // Requested new display height in pixels
+ #include <psp2/sharedfb.h>
+ #include <psp2/sysmodule.h>
+ 
+-extern texture *vgl_display_tex; // Texture that lies in a display buffer, see vglUseDisplayBuffer
+-void vgl_release_display_buffer(void);
+-
+ #include "utils/atitc_utils.h"
+ #include "utils/eac_utils.h"
+ #include "utils/etc1_utils.h"
+diff --git a/source/utils/debug_utils.h b/source/utils/debug_utils.h
+index cf867ae..bba440a 100644
+--- a/source/utils/debug_utils.h
++++ b/source/utils/debug_utils.h
+@@ -31,7 +31,8 @@ extern "C" {
+ // Debugging tool
+ char *get_gxm_error_literal(uint32_t code);
+ #ifdef LOG_ERRORS
+-#define vgl_log sceClibPrintf
++void vgl_file_log(const char *format, ...); // Goes to the log of Dusklight
++#define vgl_log vgl_file_log
+ #else
+ #define vgl_log(...)
+ #endif
+diff --git a/source/utils/gpu_utils.h b/source/utils/gpu_utils.h
+index 7f687d5..b08bcdb 100644
+--- a/source/utils/gpu_utils.h
++++ b/source/utils/gpu_utils.h
+@@ -155,9 +155,6 @@ GLboolean gpu_write_compressed_blocks(texture *tex, int face, int level, uint32_
+ 
+ // Dealloc a texture data
+ static inline __attribute__((always_inline)) void gpu_free_texture_data(texture *tex) {
+-	if (tex == vgl_display_tex) {
+-		vgl_release_display_buffer();
+-	}
+ 	// Deallocating texture
+ 	if (tex->data != NULL) {
+ #ifdef HAVE_TEX_CACHE
+diff --git a/source/vitaGL.h b/source/vitaGL.h
+index 2e82255..6ccd0a8 100644
+--- a/source/vitaGL.h
++++ b/source/vitaGL.h
+@@ -1233,30 +1233,24 @@ void *vglAlloc(uint32_t size, vglMemType type);
+ // Alloc temporary memory from vitaGL internal scratch pool. Allocation is extremely fast if NO_CIRCULAR_POOL is not used. Memory lifetime is guaranteed for 3 frames.
+ void *vglAllocFromScratch(size_t size);
+ 
+-// Direct drawing, for renderers with their own vertex memory and uniform data. Triangles, 16-bit indices, one
+-// interleaved vertex stream and textures only in the fragment shader; sampler objects and uniform blocks are ignored.
++// One attribute of vglProgramVertexLayout, name as in the shader
+ typedef struct {
+-	const char *name; // As in the shader
+-	uint8_t format; // SceGxmAttributeFormat
++	const char *name;
++	uint8_t format; // SceGxmAttributeFormat, but the size of enums depends on the options of the compiler
+ 	uint8_t components;
+ 	uint16_t offset;
+ } vglVertexField;
+ 
+-// Fixes the vertex layout of a linked program for vglDrawProgramDirect. An ordinary draw with the same program changes it.
++// Fixes the vertex layout of a linked program (one interleaved stream) for vglDrawProgramDirect
+ GLboolean vglProgramVertexLayout(GLuint prog, const vglVertexField *fields, int count, GLsizei stride);
+ 
+-// Draws from memory that the GPU can read, without copying vertices or indices: they must stay until the GPU has
+-// finished. The uniform data replaces the whole default uniform buffer of the stage. Textures, blending, depth and
+-// so on come from the state of OpenGL.
++// Draws triangles from memory the GPU can read, without copying vertices or indices. The uniform data replaces the
++// whole default uniform buffer of the stage. Textures, blending, depth and so on come from the state of OpenGL.
+ void vglDrawProgramDirect(GLuint prog, const void *vertices, const uint16_t *indices, GLsizei count, const void *vert_uniforms, GLsizei vert_size, const void *frag_uniforms, GLsizei frag_size);
+ 
+-// Viewport of vglDrawProgramDirect in pixels, y from the top (a negative y_half is upright), depth 0 to 1
+-void vglDirectViewport(float x_center, float x_half, float y_center, float y_half, float z_center, float z_half);
+-
+-// Until the next vglSwapBuffers the framebuffer draws right into the buffer that is shown next, which saves a copy.
+-// GL_FALSE if it cannot: its texture must be linear, RGBA8 and as large as the display, without multisampling.
+-// Do not also draw to framebuffer 0 in the same frame.
+-GLboolean vglUseDisplayBuffer(GLuint framebuffer);
++// Viewport of vglDrawProgramDirect: center and half size in pixels, y from the top (a negative y_scale is upright),
++// depth 0 to 1
++void vglDirectViewport(float x_center, float x_scale, float y_center, float y_scale, float z_center, float z_scale);
+ 
+ // Overloads a buffer object with a pre-GPU mapped memory block with a copy-less action.
+ void vglBufferData(GLenum target, const GLvoid *data);
+@@ -1397,6 +1391,7 @@ void vglSetVertexBufferSize(uint32_t size);
+ void vglSetupGarbageCollector(int priority, int affinity);
+ 
+ // Change the scenes per frame value to use for the display and fbos rendertargets. Default value: 1, 1.
++GLboolean vglUseDisplayBuffer(GLuint framebuffer);
+ void vglSetupRenderTargetScenesNum(uint8_t display_size, uint8_t fbo_size);
+ 
+ // Change what kind of vertex buffer objects are considered eligible for scratch memory usage in order to reduce allocation costs. Requires USE_SCRATCH_MEMORY.

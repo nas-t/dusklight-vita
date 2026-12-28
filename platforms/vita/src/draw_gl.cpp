@@ -1,0 +1,1579 @@
+// Draws what the command stream of GX asks for: vertices, state of OpenGL, uniforms, frame buffers and their copies.
+#include "platform.hpp"
+#include "render.hpp"
+
+#include "gfx/depth_peek.hpp"
+#include "gfx/recording.hpp"
+#include "gfx/resources.hpp"
+#include "gfx/tex_copy_conv.hpp"
+#include "gfx/tex_palette_conv.hpp"
+#include "gfx/texture.hpp"
+#include "gx/gx_fmt.hpp"
+#include "gx/pipeline.hpp"
+#include "gx/texture.hpp"
+
+#include <arm_neon.h>
+#include <absl/container/flat_hash_map.h>
+#include <xxhash.h>
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstring>
+
+extern "C" unsigned int vgl_scene_tag, vgl_scene_state;
+extern "C" void vglTraceSplit(void);
+extern "C" void scene_reset(void);
+
+namespace aurora::gfx {
+void convertLater();
+}
+
+namespace vita {
+using namespace aurora::gx;
+using aurora::Module;
+using aurora::Vec4;
+namespace gfx = aurora::gfx;
+
+FrameStats frameStats;
+
+namespace {
+constexpr Module Log{"vita::draw"};
+
+// --- Memory for one frame ------------------------------------------------------------------------------------------
+
+struct Chunk {
+    uint8_t* at = nullptr;
+    uint8_t* end = nullptr;
+};
+constexpr uint32_t ChunkSize = 128 * 1024;
+Chunk vertexChunk, indexChunk;
+
+uint8_t* chunkAlloc(Chunk& chunk, uint32_t size) {
+    chunk.at = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(chunk.at) + 15) & ~15);
+    if (!chunk.at || chunk.at + size > chunk.end) {
+        const uint32_t want = std::max(size, ChunkSize);
+        chunk.at = static_cast<uint8_t*>(vglAllocFromScratch(want));
+        chunk.end = chunk.at + want;
+    }
+    uint8_t* result = chunk.at;
+    chunk.at += size;
+    return result;
+}
+
+// --- Decoding of vertices ------------------------------------------------------------------------------------------
+
+struct Attribute {
+    enum Kind : uint8_t { Index, Position, Normal, Color, Coord } kind;
+    uint8_t indexSize;  // 0: the data is in the vertex itself
+    uint8_t source;     // Offset in the vertex
+    uint8_t target;     // Offset in the new vertex
+    uint8_t type, count, frac;
+    bool le;
+    uint32_t stride;
+    const uint8_t* array;
+    uint32_t size;
+};
+
+struct VertexFormat {
+    uint32_t layout = 0, sourceStride = 0, stride = 0;
+    int count = 0;
+    Attribute attributes[24];
+};
+
+template <typename T, bool LE>
+inline T load(const uint8_t* p) {
+    if constexpr (sizeof(T) == 1) {
+        return static_cast<T>(*p);
+    } else if constexpr (sizeof(T) == 2) {
+        uint16_t v;
+        memcpy(&v, p, 2);
+        return static_cast<T>(LE ? v : __builtin_bswap16(v));
+    } else {
+        uint32_t v;
+        memcpy(&v, p, 4);
+        return std::bit_cast<T>(LE ? v : __builtin_bswap32(v));
+    }
+}
+
+const uint8_t zeros[64] = {};
+
+// Calls f(source, target) for every vertex
+template <typename F>
+inline void each(const Attribute& a, const uint8_t* source, uint32_t sourceStride, uint8_t* target, uint32_t stride, int count, F f) {
+    source += a.source;
+    target += a.target;
+    if (a.indexSize == 0) {
+        for (int i = 0; i < count; i++, source += sourceStride, target += stride) f(source, target);
+        return;
+    }
+    const uint8_t* array = a.array;
+    const uint32_t arrayStride = a.stride, limit = a.size;
+    for (int i = 0; i < count; i++, source += sourceStride, target += stride) {
+        const uint32_t index = a.indexSize == 1 ? source[0] : source[0] << 8 | source[1];
+        const uint32_t offset = index * arrayStride;
+        f(offset < limit ? array + offset : zeros, target);
+    }
+}
+
+template <typename T, bool LE, int N>
+void decodeFloats(const Attribute& a, const uint8_t* source, uint32_t sourceStride, uint8_t* target, uint32_t stride, int count) {
+    const float scale = std::is_same_v<T, float> ? 1.f : 1.f / static_cast<float>(1u << a.frac);
+    const int total = a.kind == Attribute::Position ? 3 : 2;
+    each(a, source, sourceStride, target, stride, count, [scale, total](const uint8_t* s, uint8_t* t) {
+        float* out = reinterpret_cast<float*>(t);
+        for (int i = 0; i < N; i++) {
+            if constexpr (std::is_same_v<T, float>) {
+                out[i] = load<float, LE>(s + i * 4);
+            } else {
+                out[i] = static_cast<float>(load<T, LE>(s + i * sizeof(T))) * scale;
+            }
+        }
+        for (int i = N; i < total; i++) out[i] = 0.f;
+    });
+}
+
+template <typename T, bool LE>
+void decodeNormal(const Attribute& a, const uint8_t* source, uint32_t sourceStride, uint8_t* target, uint32_t stride, int count) {
+    each(a, source, sourceStride, target, stride, count, [&a](const uint8_t* s, uint8_t* t) {
+        int16_t* out = reinterpret_cast<int16_t*>(t);
+        for (int i = 0; i < 3; i++) {
+            float v;
+            if constexpr (std::is_same_v<T, float>) {
+                v = load<float, LE>(s + i * 4);
+            } else {
+                v = static_cast<float>(load<T, LE>(s + i * sizeof(T))) / static_cast<float>(1u << a.frac);
+            }
+            out[i] = static_cast<int16_t>(std::clamp(v, -1.f, 1.f) * 32767.f);
+        }
+        out[3] = 0;
+    });
+}
+
+template <typename Decode>
+void dispatch(const Attribute& a, Decode decode) {
+    const auto endian = [&]<typename T>(T) {
+        a.le ? decode.template operator()<T, true>() : decode.template operator()<T, false>();
+    };
+    switch (a.type) {
+    case GX_U8: endian(uint8_t{}); break;
+    case GX_S8: endian(int8_t{}); break;
+    case GX_U16: endian(uint16_t{}); break;
+    case GX_S16: endian(int16_t{}); break;
+    default: endian(float{}); break;
+    }
+}
+
+void decodeColor(const Attribute& a, const uint8_t* source, uint32_t sourceStride, uint8_t* target, uint32_t stride, int count) {
+    const auto word = [le = a.le](const uint8_t* s) { return static_cast<uint32_t>(le ? load<uint16_t, true>(s) : load<uint16_t, false>(s)); };
+    const auto run = [&](auto f) { each(a, source, sourceStride, target, stride, count, f); };
+    switch (a.type) {
+    case GX_RGBA8:
+        run([](const uint8_t* s, uint8_t* t) { memcpy(t, s, 4); });
+        break;
+    case GX_RGB8:
+    case GX_RGBX8:
+        run([](const uint8_t* s, uint8_t* t) { t[0] = s[0]; t[1] = s[1]; t[2] = s[2]; t[3] = 255; });
+        break;
+    case GX_RGB565:
+        run([word](const uint8_t* s, uint8_t* t) {
+            const uint32_t v = word(s);
+            t[0] = (v >> 11) * 255 / 31; t[1] = ((v >> 5) & 63) * 255 / 63; t[2] = (v & 31) * 255 / 31; t[3] = 255;
+        });
+        break;
+    case GX_RGBA4:
+        run([word](const uint8_t* s, uint8_t* t) {
+            const uint32_t v = word(s);
+            t[0] = (v >> 12) * 17; t[1] = ((v >> 8) & 15) * 17; t[2] = ((v >> 4) & 15) * 17; t[3] = (v & 15) * 17;
+        });
+        break;
+    default:  // GX_RGBA6
+        run([](const uint8_t* s, uint8_t* t) {
+            const uint32_t v = s[0] << 16 | s[1] << 8 | s[2];
+            for (int i = 0; i < 4; i++) t[i] = ((v >> (18 - 6 * i)) & 63) * 255 / 63;
+        });
+        break;
+    }
+}
+
+void decodeAttribute(const Attribute& a, const uint8_t* source, uint32_t sourceStride, uint8_t* target, uint32_t stride, int count) {
+    if (a.kind == Attribute::Position && a.indexSize == 0 && a.type == GX_F32 && a.count == 3 && !a.le) {
+        source += a.source;
+        target += a.target;
+        for (int i = 0; i < count; i++, source += sourceStride, target += stride) {
+            vst1_u8(target, vrev32_u8(vld1_u8(source)));
+            const uint32_t z = load<uint32_t, false>(source + 8);
+            memcpy(target + 8, &z, 4);
+        }
+        return;
+    }
+    switch (a.kind) {
+    case Attribute::Index:
+        each(a, source, sourceStride, target, stride, count, [](const uint8_t* s, uint8_t* t) { *t = *s; });
+        break;
+    case Attribute::Position:
+    case Attribute::Coord:
+        dispatch(a, [&]<typename T, bool LE>() {
+            if (a.count == 3) decodeFloats<T, LE, 3>(a, source, sourceStride, target, stride, count);
+            else if (a.count == 2) decodeFloats<T, LE, 2>(a, source, sourceStride, target, stride, count);
+            else decodeFloats<T, LE, 1>(a, source, sourceStride, target, stride, count);
+        });
+        break;
+    case Attribute::Normal:
+        dispatch(a, [&]<typename T, bool LE>() { decodeNormal<T, LE>(a, source, sourceStride, target, stride, count); });
+        break;
+    case Attribute::Color:
+        decodeColor(a, source, sourceStride, target, stride, count);
+        break;
+    }
+}
+
+// The target lies in memory without a cache, so vertices are put together somewhere else
+void decodeVertices(const VertexFormat& format, const uint8_t* source, uint8_t* target, uint32_t count) {
+    alignas(16) uint8_t buffer[8192];
+    const uint32_t block = sizeof(buffer) / format.stride;
+    // Many vertices that take their normals and coordinates from a small array: convert the array instead
+    static uint64_t tables[4][256];
+    const uint64_t* tableOf[24] = {};
+    int used = 0;
+    if (count > 256) {
+        for (int i = 0; i < format.count && used < 4; i++) {
+            const auto& a = format.attributes[i];
+            if ((a.kind != Attribute::Normal && a.kind != Attribute::Coord) || a.indexSize != 1 || !a.stride) continue;
+            uint8_t indices[256];
+            for (int k = 0; k < 256; k++) indices[k] = k;
+            Attribute whole = a;
+            whole.source = whole.target = 0;
+            const uint32_t n = std::min(256u, a.size / a.stride + 1);
+            decodeAttribute(whole, indices, 1, reinterpret_cast<uint8_t*>(tables[used]), 8, n);
+            if (n < 256) memset(tables[used] + n, 0, (256 - n) * 8);
+            tableOf[i] = tables[used++];
+        }
+    }
+    // Grass and flowers: position and color in the vertex, normal and coordinate from tables. In one go, since there is
+    // so much of it.
+    const auto& f = format.attributes;
+    if (count > 256 && format.count == 4 && format.stride == 32 && f[0].kind == Attribute::Position && !f[0].indexSize &&
+        f[0].type == GX_F32 && f[0].count == 3 && !f[0].le && tableOf[1] && f[1].kind == Attribute::Normal &&
+        f[2].kind == Attribute::Color && !f[2].indexSize && f[2].type == GX_RGBA8 && tableOf[3] && f[1].target == 12 &&
+        f[2].target == 20 && f[3].target == 24) {
+        const uint32_t normal = f[1].source, color = f[2].source, coord = f[3].source, step = format.sourceStride;
+        const uint64_t *normals = tableOf[1], *coords = tableOf[3];
+        const uint8_t* p = source + f[0].source;
+        for (uint32_t i = 0; i < count; i++, p += step, source += step, target += 32) {
+            __builtin_prefetch(p + 160);
+            uint32_t out[8];
+            vst1_u8(reinterpret_cast<uint8_t*>(out), vrev32_u8(vld1_u8(p)));
+            uint32_t z, rgba;
+            memcpy(&z, p + 8, 4);
+            memcpy(&rgba, source + color, 4);
+            const uint64_t n = normals[source[normal]];
+            out[2] = __builtin_bswap32(z);
+            out[3] = static_cast<uint32_t>(n);
+            out[4] = static_cast<uint32_t>(n >> 32);
+            out[5] = rgba;
+            const uint32x2_t c = vld1_u32(reinterpret_cast<const uint32_t*>(&coords[source[coord]]));
+            vst1q_u32(reinterpret_cast<uint32_t*>(target), vld1q_u32(out));
+            vst1q_u32(reinterpret_cast<uint32_t*>(target + 16), vcombine_u32(vld1_u32(out + 4), c));
+        }
+        return;
+    }
+    // Flowers: the same with a color from an array and one in the vertex
+    if (count > 256 && format.count == 5 && format.stride == 36 && f[0].kind == Attribute::Position && !f[0].indexSize &&
+        f[0].type == GX_F32 && f[0].count == 3 && !f[0].le && tableOf[1] && f[1].kind == Attribute::Normal &&
+        f[2].kind == Attribute::Color && f[2].indexSize == 1 && f[2].stride && f[3].kind == Attribute::Color && !f[3].indexSize &&
+        f[3].type == GX_RGBA8 && tableOf[4] && f[1].target == 12 && f[2].target == 20 && f[3].target == 24 && f[4].target == 28) {
+        static uint32_t colors[256];
+        uint8_t indices[256];
+        for (int k = 0; k < 256; k++) indices[k] = k;
+        Attribute whole = f[2];
+        whole.source = whole.target = 0;
+        const uint32_t known = std::min(256u, whole.size / whole.stride + 1);
+        memset(colors, 0, sizeof(colors));
+        decodeAttribute(whole, indices, 1, reinterpret_cast<uint8_t*>(colors), 4, known);
+        const uint32_t normal = f[1].source, color0 = f[2].source, color1 = f[3].source, coord = f[4].source;
+        const uint32_t step = format.sourceStride;
+        const uint64_t *normals = tableOf[1], *coords = tableOf[4];
+        const uint8_t* p = source + f[0].source;
+        for (uint32_t i = 0; i < count; i++, p += step, source += step, target += 36) {
+            __builtin_prefetch(p + 160);
+            uint32_t out[9];
+            vst1_u8(reinterpret_cast<uint8_t*>(out), vrev32_u8(vld1_u8(p)));
+            uint32_t z;
+            memcpy(&z, p + 8, 4);
+            out[2] = __builtin_bswap32(z);
+            memcpy(out + 3, &normals[source[normal]], 8);
+            out[5] = colors[source[color0]];
+            memcpy(out + 6, source + color1, 4);
+            memcpy(out + 7, &coords[source[coord]], 8);
+            memcpy(target, out, 36);
+        }
+        return;
+    }
+    while (count) {
+        const uint32_t n = std::min(count, block);
+        if (format.layout & LayoutIndex0) {  // Not every byte gets a value
+            memset(buffer, 0, n * format.stride);
+        }
+        for (int i = 0; i < format.count; i++) {
+            const auto& a = format.attributes[i];
+            if (const uint64_t* table = tableOf[i]) {
+                const uint8_t* s = source + a.source;
+                uint8_t* t = buffer + a.target;
+                for (uint32_t k = 0; k < n; k++, s += format.sourceStride, t += format.stride) memcpy(t, &table[*s], 8);
+                continue;
+            }
+            decodeAttribute(a, source, format.sourceStride, buffer, format.stride, n);
+        }
+        memcpy(target, buffer, n * format.stride);
+        source += n * format.sourceStride;
+        target += n * format.stride;
+        count -= n;
+    }
+}
+
+void readFormat(VertexFormat& out, GXVtxFmt fmt) {
+    const auto& state = g_gxState;
+    const auto& formats = state.vtxFmts[fmt].attrs;
+    uint32_t layout = 0;
+    const auto has = [&](int attr) { return state.vtxDesc[attr] != GX_NONE; };
+    for (int i = GX_VA_PNMTXIDX; i <= GX_VA_TEX2MTXIDX; i++) {
+        if (has(i)) layout |= LayoutIndex0;
+    }
+    for (int i = GX_VA_TEX3MTXIDX; i <= GX_VA_TEX6MTXIDX; i++) {
+        if (has(i)) layout |= LayoutIndex1;
+    }
+    if (has(GX_VA_NRM)) {
+        layout |= LayoutNormal | (comp_cnt_count(GX_VA_NRM, formats[GX_VA_NRM].cnt) == 9 ? LayoutNbt : 0);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (has(GX_VA_CLR0 + i)) layout |= LayoutColor0 << i;
+    }
+    for (int i = 0; i < 8; i++) {
+        if (has(GX_VA_TEX0 + i)) layout |= LayoutTex0 << i;
+    }
+    out.layout = layout;
+    out.stride = layoutStride(layout);
+    out.count = 0;
+
+    uint32_t source = 0, target = 12;
+    const uint32_t index0 = target;
+    if (layout & LayoutIndex0) target += 4;
+    const uint32_t index1 = target;
+    if (layout & LayoutIndex1) target += 4;
+    for (int i = GX_VA_PNMTXIDX; i <= GX_VA_TEX7; i++) {
+        const auto attr = static_cast<GXAttr>(i);
+        const auto type = state.vtxDesc[i];
+        if (type == GX_NONE) {
+            continue;
+        }
+        Attribute a{};
+        a.source = source;
+        a.type = formats[i].type;
+        a.frac = formats[i].frac;
+        a.indexSize = type == GX_INDEX8 ? 1 : type == GX_INDEX16 ? 2 : 0;
+        const uint32_t componentSize = comp_type_size(attr, formats[i].type);
+        a.count = comp_cnt_count(attr, formats[i].cnt);
+        if (a.indexSize) {
+            a.array = static_cast<const uint8_t*>(state.arrays[i].data);
+            a.size = a.array ? state.arrays[i].size : 0;
+            a.stride = state.arrays[i].stride;
+            a.le = state.arrays[i].le;
+            source += a.indexSize;
+        } else {
+            source += componentSize * a.count;
+        }
+        if (i <= GX_VA_TEX7MTXIDX) {
+            a.kind = Attribute::Index;
+            const int n = i - GX_VA_PNMTXIDX;  // 0: position, then the texture matrices
+            if (n > 7) continue;
+            a.target = n < 4 ? index0 + n : index1 + n - 4;
+        } else if (i == GX_VA_POS) {
+            a.kind = Attribute::Position;
+            a.target = 0;
+        } else if (i == GX_VA_NRM) {
+            a.kind = Attribute::Normal;
+            a.target = target;
+            target += 8;
+            if (a.count == 9) {
+                // Three normals: behind each other, or with an index for each
+                const bool three = formats[i].cnt == GX_NRM_NBT3 && a.indexSize;
+                a.count = 3;
+                for (int k = 1; k < 3; k++) {
+                    Attribute b = a;
+                    b.target = target;
+                    target += 8;
+                    if (three) b.source += k * a.indexSize;
+                    if (a.indexSize) {
+                        b.array += k * 3 * componentSize;
+                        b.size = b.size > k * 3 * componentSize ? b.size - k * 3 * componentSize : 0;
+                    } else {
+                        b.source += k * 3 * componentSize;
+                    }
+                    out.attributes[out.count++] = b;
+                }
+                if (three) source += 2 * a.indexSize;
+            }
+        } else if (i <= GX_VA_CLR1) {
+            a.kind = Attribute::Color;
+            a.target = target;
+            target += 4;
+        } else {
+            a.kind = Attribute::Coord;
+            a.target = target;
+            target += 8;
+        }
+        out.attributes[out.count++] = a;
+    }
+    out.sourceStride = source;
+}
+
+// --- Indices -------------------------------------------------------------------------------------------------------
+
+uint32_t indexCount(GXPrimitive prim, uint32_t n) {
+    switch (prim) {
+    case GX_QUADS: return n / 4 * 6;
+    case GX_TRIANGLES: return n / 3 * 3;
+    case GX_TRIANGLEFAN:
+    case GX_TRIANGLESTRIP: return n < 3 ? 0 : (n - 2) * 3;
+    default: return 0;
+    }
+}
+
+void makeIndices(uint16_t* out, GXPrimitive prim, uint32_t base, uint32_t n) {
+    const auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) {
+        *out++ = base + a;
+        *out++ = base + b;
+        *out++ = base + c;
+    };
+    switch (prim) {
+    case GX_QUADS:
+        for (uint32_t i = 0; i + 3 < n; i += 4) {
+            triangle(i, i + 1, i + 2);
+            triangle(i + 2, i + 3, i);
+        }
+        break;
+    case GX_TRIANGLES:
+        for (uint32_t i = 0; i + 2 < n; i += 3) triangle(i, i + 1, i + 2);
+        break;
+    case GX_TRIANGLEFAN:
+        for (uint32_t i = 2; i < n; i++) triangle(0, i - 1, i);
+        break;
+    case GX_TRIANGLESTRIP:
+        for (uint32_t i = 2; i < n; i++) i & 1 ? triangle(i - 1, i - 2, i) : triangle(i - 2, i - 1, i);
+        break;
+    default:
+        break;
+    }
+}
+
+// --- Models that stay in memory ------------------------------------------------------------------------------------
+
+struct Mesh {
+    uint8_t* memory = nullptr;  // Indices, then vertices
+    uint32_t vertexOffset = 0, indices = 0, bytes = 0;
+    uint64_t check = 0;
+    uint32_t lastFrame = 0;
+    uint8_t changes = 0;  // In a row
+};
+absl::flat_hash_map<uint64_t, Mesh> meshes;
+uint32_t meshMemory = 0;
+uint32_t frame = 1;
+
+struct Checked {
+    uint32_t frame = 0, same = 0;
+    uint64_t sample = 0, value = 0;
+};
+absl::flat_hash_map<uint64_t, Checked> checks;  // Of arrays, once in a frame
+
+// Every sample is a cache miss, so not too many
+uint64_t sampleHash(const uint8_t* data, uint32_t size, uint32_t samples = 16) {
+    if (size <= 256) {
+        return XXH3_64bits(data, size);
+    }
+    uint32_t words[16];
+    const uint32_t step = (size - 4) / (samples - 1);
+    for (uint32_t i = 0; i < samples; i++) {
+        __builtin_prefetch(data + (i + 2) * step);
+        memcpy(&words[i], data + i * step, 4);
+    }
+    return XXH3_64bits_withSeed(words, samples * 4, size);
+}
+
+// The game moves the vertices of some models itself. Arrays that have not changed for a while get
+// a complete check only now and then.
+uint64_t checkArray(const uint8_t* data, uint32_t size) {
+    auto& entry = checks[static_cast<uint64_t>(size) << 32 | reinterpret_cast<uintptr_t>(data)];
+    if (entry.frame != frame) {
+        const uint64_t sample = sampleHash(data, size);
+        const bool first = entry.frame == 0;
+        entry.frame = frame;
+        if (first || sample != entry.sample || entry.same < 30 || (frame + (reinterpret_cast<uintptr_t>(data) >> 5)) % 16 == 0) {
+            const uint64_t value = XXH3_64bits(data, size);
+            entry.same = !first && value == entry.value ? entry.same + 1 : 0;
+            entry.value = value;
+            entry.sample = sample;
+        }
+    }
+    return entry.value;
+}
+
+const Mesh* findMesh(const VertexFormat& format, GXPrimitive prim, uint32_t vertexCount, const uint8_t* vertices,
+                     const uint16_t* indices, uint32_t indicesCount) {
+    uint32_t key[16 + 24 * 5], n = 0;
+    key[n++] = reinterpret_cast<uintptr_t>(vertices);
+    key[n++] = vertexCount;
+    key[n++] = indicesCount;
+    key[n++] = prim;
+    key[n++] = format.layout;
+    for (int i = 0; i < format.count; i++) {
+        const auto& a = format.attributes[i];
+        key[n++] = a.kind | a.indexSize << 8 | a.source << 16 | a.target << 24;
+        key[n++] = a.type | a.count << 8 | a.frac << 16 | a.le << 24;
+        if (a.indexSize) {
+            key[n++] = reinterpret_cast<uintptr_t>(a.array);
+            key[n++] = a.stride;
+        }
+    }
+    auto& mesh = meshes[XXH3_64bits(key, n * 4)];
+    if (mesh.lastFrame == frame) {
+        return mesh.memory ? &mesh : nullptr;
+    }
+    uint64_t check = sampleHash(vertices, vertexCount * format.sourceStride, 8);
+    for (int i = 0; i < format.count; i++) {
+        const auto& a = format.attributes[i];
+        if (a.indexSize && a.size) {
+            check = check * 31 + checkArray(a.array, a.size);
+        }
+    }
+    mesh.lastFrame = frame;
+    if (mesh.check == check) {
+        mesh.changes = 0;
+        if (mesh.memory) {
+            return &mesh;
+        }
+    } else if (mesh.check != 0 && mesh.changes < 4) {
+        mesh.changes++;
+    }
+    mesh.check = check;
+    if (mesh.changes >= 4) {  // Changes all the time
+        if (mesh.memory) {
+            vglLazyFree(mesh.memory);
+            meshMemory -= mesh.bytes;
+            mesh.memory = nullptr;
+        }
+        return nullptr;
+    }
+    Timed time(Part::Geometry);
+    frameStats.meshBuilds++;
+    if (mesh.memory) {
+        vglLazyFree(mesh.memory);
+        meshMemory -= mesh.bytes;
+    }
+    mesh.indices = indices ? indicesCount : indexCount(prim, vertexCount);
+    mesh.vertexOffset = (mesh.indices * 2 + 15) & ~15;
+    mesh.bytes = mesh.vertexOffset + vertexCount * format.stride;
+    mesh.memory = static_cast<uint8_t*>(vglForceAllocAligned(16, mesh.bytes, GL_TRUE));
+    if (!mesh.memory) {
+        Log.error("no memory for a model of {} bytes", mesh.bytes);
+        mesh.bytes = 0;
+        return nullptr;
+    }
+    meshMemory += mesh.bytes;
+    if (indices) {
+        memcpy(mesh.memory, indices, mesh.indices * 2);
+    } else {
+        makeIndices(reinterpret_cast<uint16_t*>(mesh.memory), prim, 0, vertexCount);
+    }
+    decodeVertices(format, vertices, mesh.memory + mesh.vertexOffset, vertexCount);
+    return &mesh;
+}
+
+void cleanMeshes() {
+    const uint32_t idle = meshMemory > 24 * 1024 * 1024 ? 30 : 300;
+    for (auto it = meshes.begin(); it != meshes.end();) {
+        if (frame - it->second.lastFrame > idle) {
+            if (it->second.memory) {
+                vglLazyFree(it->second.memory);
+                meshMemory -= it->second.bytes;
+            }
+            meshes.erase(it++);
+        } else {
+            ++it;
+        }
+    }
+    absl::erase_if(checks, [](const auto& item) { return frame - item.second.frame > 60; });
+}
+
+// --- State ---------------------------------------------------------------------------------------------------------
+
+struct Target {
+    GLuint framebuffer = 0;
+    GLuint color = 0, depth = 0;  // Textures
+    uint32_t width = 0, height = 0;
+};
+Target efb;
+bool efbIsDisplay = false;
+Target* target = &efb;
+bool clearWaits = false;  // The picture gets cleared when something is drawn, since that may first happen elsewhere
+std::vector<Target> offscreens;
+Target peeks[3];
+
+struct Applied {  // What OpenGL knows
+    GLuint program = ~0u;
+    uint32_t blend = ~0u, depth = ~0u, mask = ~0u, cull = ~0u;
+    float offset = 0, offsetScale = 0;
+    int scissor[4] = {-1, -1, -1, -1};
+} applied;
+
+gfx::Viewport viewport{0.f, 0.f, 640.f, 448.f, 0.f, 1.f};
+gfx::ClipRect scissor{0, 0, 640, 448};
+
+struct Draw {  // The state of the last draw
+    PipelineConfig config{};
+    const Program* program = nullptr;
+    GXVtxFmt fmt = GX_MAX_VTXFMT;
+    uint8_t lineMode = 0;
+    uint64_t bindGeneration = 0;
+    uint32_t vertexGeneration = 0;
+    uint32_t attributeHash[2] = {};
+    VertexFormat format;
+    bool replaceAlpha = false;
+} current;
+
+alignas(16) float vertexUniforms[256][4];
+alignas(16) float fragmentUniforms[64][4];
+uint32_t vertexUniformSize = 0, fragmentUniformSize = 0;
+
+struct Batch {  // Draws that wait, because more of the same may follow
+    uint8_t* vertices = nullptr;
+    uint16_t* indices = nullptr;
+    uint32_t vertexCount = 0, indexCount = 0;
+} batch;
+
+void useProgram(GLuint id) {
+    if (applied.program != id) {
+        applied.program = id;
+        glUseProgram(id);
+    }
+}
+
+bool sky = false;
+
+void applyViewport() {
+    if (sky) {
+        vglDirectViewport(viewport.left + viewport.width * 0.5f, viewport.width * 0.5f, viewport.top + viewport.height * 0.5f,
+                          viewport.height * -0.5f, 1.f, 0.f);
+        return;
+    }
+    vglDirectViewport(viewport.left + viewport.width * 0.5f, viewport.width * 0.5f, viewport.top + viewport.height * 0.5f,
+                      viewport.height * -0.5f, (viewport.znear + viewport.zfar) * 0.5f, (viewport.zfar - viewport.znear) * 0.5f);
+}
+
+void setScissor(int x, int y, int w, int h) {  // y from the top
+    const int right = std::clamp(x + w, 0, static_cast<int>(target->width)), bottom = std::clamp(y + h, 0, static_cast<int>(target->height));
+    x = std::clamp(x, 0, right);
+    y = std::clamp(y, 0, bottom);
+    w = right - x;
+    h = bottom - y;
+    if (applied.scissor[0] == x && applied.scissor[1] == y && applied.scissor[2] == w && applied.scissor[3] == h) {
+        return;
+    }
+    const int values[] = {x, y, w, h};
+    memcpy(applied.scissor, values, sizeof(values));
+    if (x <= 0 && y <= 0 && x + w >= static_cast<int>(target->width) && y + h >= static_cast<int>(target->height)) {
+        glDisable(GL_SCISSOR_TEST);
+    } else {
+        glScissor(x, target->height - y - h, w, h);
+        glEnable(GL_SCISSOR_TEST);
+    }
+}
+
+GLenum blendFactor(GXBlendFactor factor, bool isTarget) {
+    switch (factor) {
+    case GX_BL_ZERO: return GL_ZERO;
+    case GX_BL_ONE: return GL_ONE;
+    case GX_BL_SRCCLR: return isTarget ? GL_SRC_COLOR : GL_DST_COLOR;
+    case GX_BL_INVSRCCLR: return isTarget ? GL_ONE_MINUS_SRC_COLOR : GL_ONE_MINUS_DST_COLOR;
+    case GX_BL_SRCALPHA: return GL_SRC_ALPHA;
+    case GX_BL_INVSRCALPHA: return GL_ONE_MINUS_SRC_ALPHA;
+    case GX_BL_DSTALPHA: return GL_DST_ALPHA;
+    default: return GL_ONE_MINUS_DST_ALPHA;
+    }
+}
+
+bool blendUsesAlpha(const PipelineConfig& c) {
+    const auto uses = [](GXBlendFactor f) { return f == GX_BL_SRCALPHA || f == GX_BL_INVSRCALPHA; };
+    return c.blendMode == GX_BM_BLEND && (uses(c.blendFacSrc) || uses(c.blendFacDst));
+}
+
+bool isOpaque(const PipelineConfig& c) {
+    return c.blendMode == GX_BM_NONE || (c.blendMode == GX_BM_BLEND && c.blendFacSrc == GX_BL_ONE && c.blendFacDst == GX_BL_ZERO);
+}
+
+void applyState(const PipelineConfig& c) {
+    // GX can write a fixed alpha and still blend with the alpha of the source. The Vita can't, except for 0.
+    const bool fixedAlpha = c.dstAlpha != UINT32_MAX;
+    const bool conflict = fixedAlpha && !current.replaceAlpha;
+    const bool alphaMask = c.alphaUpdate && !(conflict && c.dstAlpha != 0);
+    const uint32_t mask = (c.colorUpdate ? 1 : 0) | (alphaMask ? 2 : 0);
+    if (applied.mask != mask) {
+        applied.mask = mask;
+        glColorMask(c.colorUpdate, c.colorUpdate, c.colorUpdate, alphaMask);
+    }
+    const uint32_t blend = c.blendMode | c.blendFacSrc << 4 | c.blendFacDst << 8 | c.blendOp << 12 | fixedAlpha << 16 | conflict << 17;
+    if (applied.blend != blend) {
+        applied.blend = blend;
+        GLenum source = GL_ONE, destination = GL_ZERO, equation = GL_FUNC_ADD;
+        if (c.blendMode == GX_BM_BLEND) {
+            source = blendFactor(c.blendFacSrc, false);
+            destination = blendFactor(c.blendFacDst, true);
+        } else if (c.blendMode == GX_BM_SUBTRACT) {
+            destination = GL_ONE;
+            equation = GL_FUNC_REVERSE_SUBTRACT;
+        } else if (c.blendMode == GX_BM_LOGIC) {
+            if (c.blendOp == GX_LO_CLEAR) source = GL_ZERO;
+            if (c.blendOp == GX_LO_NOOP) source = GL_ZERO, destination = GL_ONE;
+        }
+        if (source == GL_ONE && destination == GL_ZERO && !conflict) {
+            glDisable(GL_BLEND);
+        } else {
+            glEnable(GL_BLEND);
+            glBlendEquationSeparate(equation, fixedAlpha ? GL_FUNC_ADD : equation);
+            glBlendFuncSeparate(source, destination, conflict ? GL_ZERO : fixedAlpha ? GL_ONE : source, fixedAlpha ? GL_ZERO : destination);
+        }
+    }
+    const uint32_t depth = sky ? 1 | GX_LEQUAL << 1 : c.depthCompare ? 1 | c.depthFunc << 1 | c.depthUpdate << 8 : 0;
+    if (applied.depth != depth) {
+        applied.depth = depth;
+        if (sky) {
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_LEQUAL);
+            glDepthMask(GL_FALSE);
+        } else if (c.depthCompare) {
+            static const GLenum functions[] = {GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(functions[c.depthFunc & 7]);
+            glDepthMask(c.depthUpdate);
+        } else {
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+        }
+    }
+    if (applied.cull != static_cast<uint32_t>(c.cullMode)) {
+        applied.cull = c.cullMode;
+        if (c.cullMode == GX_CULL_NONE) {
+            glDisable(GL_CULL_FACE);
+        } else {
+            glFrontFace(GL_CW);
+            glCullFace(c.cullMode == GX_CULL_FRONT ? GL_FRONT : GL_BACK);
+            glEnable(GL_CULL_FACE);
+        }
+    }
+    const float offset = std::bit_cast<float>(c.polygonOffsetBits), scale = std::bit_cast<float>(c.polygonOffsetScaleBits);
+    if (applied.offset != offset || applied.offsetScale != scale) {
+        applied.offset = offset;
+        applied.offsetScale = scale;
+        if (offset == 0.f && scale == 0.f) {
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        } else {
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(scale, offset);
+        }
+    }
+}
+
+// --- Uniforms ------------------------------------------------------------------------------------------------------
+
+inline void copyRows(float (*out)[4], const void* data, unsigned rows) { memcpy(out, data, rows * 16); }
+
+void put(float* out, float x, float y, float z, float w) {
+    out[0] = x;
+    out[1] = y;
+    out[2] = z;
+    out[3] = w;
+}
+
+float texOffset(GXTexOffset offset) {
+    static const float values[] = {0.f, 1.f / 16, 1.f / 8, 1.f / 4, 1.f / 2, 1.f};
+    return values[std::min<unsigned>(offset, 5)];
+}
+
+void fillLight(float (*out)[4], const Light& light) { memcpy(out, &light, sizeof(Light)); }
+
+void fillUniforms(const Program& program) {
+    const auto& s = g_gxState;
+    vertexUniformSize = program.vertexSize;
+    for (const auto& item : program.vertex) {
+        float(*out)[4] = &vertexUniforms[item.reg];
+        switch (item.kind) {
+        case Uni::Projection:
+            copyRows(out, &s.proj, 4);
+            break;
+        case Uni::CurrentPos:
+            copyRows(out, &s.pnMtx[s.currentPnMtx].pos, 3);
+            break;
+        case Uni::AllPosTex:
+            for (unsigned i = 0; i < MaxPnMtx; i++) copyRows(out + i * 3, &s.pnMtx[i].pos, 3);
+            copyRows(out + 30, &s.texMtxs[0], 30);
+            break;
+        case Uni::CurrentNrm:
+            copyRows(out, &s.pnMtx[s.currentPnMtx].nrm, 3);
+            break;
+        case Uni::AllNrm:
+            for (unsigned i = 0; i < MaxPnMtx; i++) copyRows(out + i * 3, &s.pnMtx[i].nrm, 3);
+            break;
+        case Uni::TexMtx:
+            if (item.index < 10) copyRows(out, &s.pnMtx[item.index].pos, 3);
+            else if (item.index < 20) copyRows(out, &s.texMtxs[item.index - 10], 3);
+            break;
+        case Uni::PostMtx:
+            if (item.index < MaxPTTexMtx) copyRows(out, &s.ptTexMtxs[item.index], 3);
+            break;
+        case Uni::MatColor:
+            copyRows(out, &s.colorChannelState[item.index].matColor, 1);
+            break;
+        case Uni::AmbColor:
+            copyRows(out, &s.colorChannelState[item.index].ambColor, 1);
+            break;
+        case Uni::Line: {
+            const float width = std::max(viewport.width, 1.f), height = std::max(viewport.height, 1.f);
+            const float scale = std::min(width / std::max(s.logicalViewport.width, 1.f), height / std::max(s.logicalViewport.height, 1.f));
+            const bool points = current.lineMode == 3;
+            const float size = std::max<float>(points ? s.pointSize : s.lineWidth, 1.f) / 6.f * scale;
+            put(out[0], size / width, size / height, texOffset(points ? s.pointTexOffset : s.lineTexOffset), 0.f);
+            break;
+        }
+        case Uni::LineMask:
+            for (unsigned i = 0; i < 8; i++) {
+                out[i / 4][i % 4] = (current.lineMode == 3 ? s.texCoordScales[i].pointOffset : s.texCoordScales[i].lineOffset) ? 1.f : 0.f;
+            }
+            break;
+        case Uni::Fog: {
+            const float range = viewport.zfar - viewport.znear;
+            put(out[0], s.fog.a, (s.fog.type & 8) ? viewport.zfar : s.fog.b - viewport.zfar, range, 0.f);
+            break;
+        }
+        case Uni::LightPos:
+            copyRows(out, &s.lights[item.index].pos, 1);
+            break;
+        case Uni::Lights: {
+            const auto mask = s.colorChannelState[item.index].lightMask;
+            unsigned count = 0;
+            // Black lights often have an alpha, which matters only where alpha is lit
+            const bool colorLit = item.index < 2, alphaLit = !colorLit || s.colorChannelConfig[item.index + 2].lightingEnabled;
+            for (unsigned i = 0; i < GX::MaxLights; i++) {
+                const auto& color = s.lights[i].color;
+                if (mask.test(i) && ((colorLit && (color[0] != 0.f || color[1] != 0.f || color[2] != 0.f)) || (alphaLit && color[3] != 0.f))) {
+                    fillLight(out + 1 + count * 5, s.lights[i]);
+                    count++;
+                }
+            }
+            put(out[0], count, 0.f, 0.f, 0.f);
+            if (&item == &program.vertex.back()) {
+                vertexUniformSize = item.reg + 1 + count * 5;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    fragmentUniformSize = program.fragmentSize;
+    for (const auto& item : program.fragment) {
+        float* out = fragmentUniforms[item.reg];
+        switch (item.kind) {
+        case Uni::TevReg:
+            memcpy(out, &s.colorRegs[item.index], 16);
+            break;
+        case Uni::TevRegWrapped:
+            for (int i = 0; i < 4; i++) {
+                out[i] = static_cast<float>(static_cast<int>(std::floor(s.colorRegs[item.index][i] * 255.f + 0.5f)) & 255) / 255.f;
+            }
+            break;
+        case Uni::KColor:
+            memcpy(out, &s.kcolors[item.index], 16);
+            break;
+        case Uni::FogColor:
+            put(out, s.fog.color[0], s.fog.color[1], s.fog.color[2], s.fog.c);
+            break;
+        case Uni::TexScale:
+            put(out, s.texCoordScales[item.index].scaleS + 1.f, s.texCoordScales[item.index].scaleT + 1.f, 0.f, 0.f);
+            break;
+        case Uni::TexSize: {
+            const auto& texture = s.textures[item.index].texObj;
+            const float width = std::max(texture.width(), 1u), height = std::max(texture.height(), 1u);
+            put(out, width, height, 1.f / width, 1.f / height);
+            break;
+        }
+        case Uni::IndMtx: {
+            const auto& m = s.indTexMtxs[item.index];
+            put(out, m.mtx.m0.x, m.mtx.m0.y, m.mtx.m1.x, m.mtx.m1.y);
+            put(out + 4, m.mtx.m2.x, m.mtx.m2.y, std::exp2f(m.scaleExp), 0.f);
+            break;
+        }
+        case Uni::DstAlpha:
+            put(out, static_cast<float>(current.config.dstAlpha & 255) / 255.f, 0.f, 0.f, 0.f);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+void drawNow(const void* vertices, const uint16_t* indices, uint32_t count) {
+    frameStats.draws++;
+    applyViewport();
+    if (options.trace) {
+        if (options.trace > 1) vglTraceSplit();
+        scene_reset();
+        vgl_scene_tag = current.program->number << 20 | count;
+        vgl_scene_state = applied.mask << 28 | (applied.blend & 0xfffff) | (applied.depth & 1) << 24 | (applied.depth >> 8 & 1) << 25;
+    }
+    vglDrawProgramDirect(current.program->id, vertices, indices, count, vertexUniforms, vertexUniformSize * 16, fragmentUniforms,
+                         fragmentUniformSize * 16);
+}
+
+void copyLater(bool now);
+struct {
+    gfx::TextureHandle texture;  // None if no copy waits
+    gfx::ClipRect rect;
+    int kind;
+} waitingCopy;
+
+// Brings OpenGL into the state of GX. Returns false if nothing can be drawn.
+bool prepare(GXPrimitive prim, GXVtxFmt fmt) {
+    auto& state = g_gxState;
+    const uint8_t lineMode = prim == GX_LINES ? 1 : prim == GX_LINESTRIP ? 2 : prim == GX_POINTS ? 3 : 0;
+    const bool samePipeline = current.program && !(state.dirty & (DirtyPipeline | DirtyImmediates)) && current.fmt == fmt &&
+                              current.lineMode == lineMode;
+    if (samePipeline && state.dirty == 0 && current.bindGeneration == texture::current_bind_generation()) {
+        return current.program->usable;
+    }
+    flushDraws();
+    if (!samePipeline) {
+        const bool sameVertices = current.fmt == fmt && current.vertexGeneration == state.vertexGeneration;
+        populate_pipeline_config(current.config, prim, fmt, sameVertices);
+        current.fmt = fmt;
+        current.lineMode = lineMode;
+        if (!sameVertices) {
+            readFormat(current.format, fmt);
+            current.vertexGeneration = state.vertexGeneration;
+            current.attributeHash[0] = current.attributeHash[1] = 0;
+        }
+        auto& c = current.config;
+        if (target == &efb && !c.alphaUpdate && c.colorUpdate && isOpaque(c)) {
+            // Keeping the old alpha would make the surface see-through for the GPU, which then also draws everything behind it.
+            // The game leaves the alpha of the picture as it was cleared, so this writes the same value again.
+            c.alphaUpdate = true;
+            c.dstAlpha = static_cast<uint32_t>(state.clearColor[3] * 255.f + 0.5f);
+        }
+        current.replaceAlpha = c.dstAlpha != UINT32_MAX && !blendUsesAlpha(c);
+        unsigned sameLights = 0;
+        for (int i = 0; i < 2; i++) {
+            if (state.colorChannelState[i].lightMask == state.colorChannelState[i + 2].lightMask) sameLights |= 1 << i;
+        }
+        current.program = &findProgram(c.shaderConfig, current.attributeHash, current.replaceAlpha, sameLights, target != &efb);
+    }
+    if (!current.program->usable) {
+        state.dirty = 0;
+        return false;
+    }
+    useProgram(current.program->id);
+    resolve_sampled_textures(current.program->info);
+    if (waitingCopy.texture) {
+        for (unsigned i = 0; i < MaxTextures; i++) {
+            if (waitingCopy.texture && current.program->info.sampledTextures.test(i) && state.textures[i].ref == waitingCopy.texture) {
+                copyLater(true);
+                useProgram(current.program->id);
+            }
+        }
+    }
+    current.bindGeneration = texture::current_bind_generation();
+    const auto& info = current.program->info;
+    for (unsigned i = 0; i < MaxTextures; i++) {
+        if (info.sampledTextures.test(i)) {
+            bindTexture(i, state.textures[i]);
+        }
+    }
+    applyState(current.config);
+    fillUniforms(*current.program);
+    state.dirty = 0;
+    return true;
+}
+
+// Lines and points become quads. The vertex shader moves the corners.
+void drawLines(GXPrimitive prim, uint32_t count, const uint8_t* vertices) {
+    const uint32_t quads = prim == GX_LINES ? count / 2 : prim == GX_LINESTRIP ? std::max(count, 1u) - 1 : count;
+    if (quads == 0 || quads * 4 > 65535) {
+        return;
+    }
+    const auto& format = current.format;
+    const uint32_t stride = layoutStride(format.layout | LayoutLine);
+    std::vector<uint8_t> decoded(count * format.stride);
+    decodeVertices(format, vertices, decoded.data(), count);
+    uint8_t* out = chunkAlloc(vertexChunk, quads * 4 * stride);
+    auto* indices = reinterpret_cast<uint16_t*>(chunkAlloc(indexChunk, quads * 12));
+    for (uint32_t i = 0; i < quads; i++) {
+        const uint32_t a = prim == GX_LINES ? i * 2 : i, b = prim == GX_POINTS ? a : a + 1;
+        for (int k = 0; k < 4; k++, out += stride) {
+            const uint8_t* own = &decoded[(k < 2 ? a : b) * format.stride];
+            const uint8_t* other = &decoded[(k < 2 ? b : a) * format.stride];
+            const float corner[] = {k & 1 ? 1.f : -1.f, k < 2 ? 0.f : 1.f};
+            memcpy(out, own, format.stride);
+            memcpy(out + format.stride, other, 12);
+            memcpy(out + format.stride + 12, corner, 8);
+        }
+        static const uint8_t order[] = {0, 1, 3, 3, 2, 0};
+        for (int k = 0; k < 6; k++) *indices++ = i * 4 + order[k];
+    }
+    drawNow(out - quads * 4 * stride, indices - quads * 6, quads * 6);
+}
+
+// --- Frame buffers -------------------------------------------------------------------------------------------------
+
+void bindTarget() {
+    glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
+    applied.scissor[2] = -2;
+}
+
+void clearTarget(bool color, bool alpha, bool depth, const Vec4<float>& value, float depthValue);
+
+// A clear after a copy out of another frame buffer. Most often nothing gets drawn there afterwards
+struct {
+    bool waits = false, color, alpha, depth;
+    gfx::ClipRect rect;
+    Vec4<float> value;
+    float depthValue;
+} offscreenClear;
+
+void clearNow() {
+    if (offscreenClear.waits && target != &efb) {
+        const auto& c = offscreenClear;
+        offscreenClear.waits = false;
+        setScissor(c.rect.x, c.rect.y, c.rect.width, c.rect.height);
+        clearTarget(c.color, c.alpha, c.depth, c.value, c.depthValue);
+        g_gxState.dirty |= DirtyPipeline;
+    }
+    if (clearWaits && target == &efb) {
+        clearWaits = false;
+        bindTarget();
+        glDisable(GL_SCISSOR_TEST);
+        clearTarget(true, true, true, g_gxState.clearColor, 1.f);
+        g_gxState.dirty |= DirtyPipeline;
+    }
+}
+
+void makeTarget(Target& t, uint32_t width, uint32_t height, GLuint color) {
+    t.width = width;
+    t.height = height;
+    t.color = color;
+    if (!color) {
+        glGenTextures(1, &t.color);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, t.color);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glGenFramebuffers(1, &t.framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, t.framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.color, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        Log.error("frame buffer {}x{} is not complete", width, height);
+    }
+    // Only the picture itself goes on after an interruption and needs its old depths
+    if (&t != &efb) {
+        vglSetFramebufferStoreLoadMode(t.framebuffer, GL_FALSE, GL_FALSE);
+    }
+}
+
+// The depth buffer of a frame buffer as a texture
+GLuint depthTexture(Target& t) {
+    glActiveTexture(GL_TEXTURE0);
+    if (!t.depth) {
+        glGenTextures(1, &t.depth);
+        glBindTexture(GL_TEXTURE_2D, t.depth);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glBindTexture(GL_TEXTURE_2D, t.depth);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, t.framebuffer);
+    vglTexImageDepthBuffer(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t.depth;
+}
+
+const Program& blitProgram(int kind) {
+    static absl::flat_hash_map<int, Program> programs;
+    auto& program = programs[kind];
+    if (program.id || kind < 0) {
+        return program;
+    }
+    const char* vertex =
+        "void main(float3 aPos, float2 aTex0, out float4 oPos : POSITION, out float2 oTex : TEXCOORD0) {\n"
+        "  oPos = float4(aPos, 1.0);\n  oTex = aTex0;\n}\n";
+    std::string fragment = "uniform sampler2D t0 : TEXUNIT0;\n";
+    const int format = kind & 0xff;
+    const bool opaque = kind & 0x100;
+    const bool depth = is_depth_format(format);
+    if (format == 0xfe || format == 0xfd) fragment += "uniform sampler2D t1 : TEXUNIT1;\n";
+    fragment += "float4 main(float2 uv : TEXCOORD0) : COLOR {\n";
+    if (depth) {
+        fragment +=
+            "  float z = floor(saturate(tex2D<float>(t0, uv)) * 16777215.0);\n"
+            "  float hi = floor(z / 65536.0), mid = floor((z - hi * 65536.0) / 256.0), lo = z - hi * 65536.0 - mid * 256.0;\n"
+            "  float4 c = float4(hi, mid, lo, 255.0) / 255.0;\n";
+    } else {
+        fragment += "  float4 c = tex2D(t0, uv);\n";
+        if (opaque) fragment += "  c.a = 1.0;\n";
+    }
+    const std::string intensity = "  float i = dot(c.rgb, float3(0.257, 0.504, 0.098)) + 16.0 / 255.0;\n";
+    const std::string four = "  c = min(floor(c * 16.0), 15.0) / 15.0;\n";
+    switch (format) {
+    case GX_TF_I4: fragment += intensity + "  i = min(floor(i * 16.0), 15.0) / 15.0;\n  return float4(i, i, i, i);\n"; break;
+    case GX_TF_I8: fragment += intensity + "  return float4(i, i, i, i);\n"; break;
+    case GX_TF_IA4: fragment += intensity + "  c = float4(i, i, i, c.a);\n" + four + "  return c;\n"; break;
+    case GX_TF_IA8: fragment += intensity + "  return float4(i, i, i, c.a);\n"; break;
+    case GX_TF_RGB565: fragment += "  return float4(c.rgb, 1.0);\n"; break;
+    case GX_CTF_R4: fragment += four + "  return c.rrrr;\n"; break;
+    case GX_CTF_RA4: fragment += four + "  return c.rrra;\n"; break;
+    case GX_CTF_RA8: fragment += "  return c.rrra;\n"; break;
+    case GX_CTF_A8: fragment += "  return c.aaaa;\n"; break;
+    case GX_CTF_R8: fragment += "  return c.rrrr;\n"; break;
+    case GX_CTF_G8: fragment += "  return c.gggg;\n"; break;
+    case GX_CTF_B8: fragment += "  return c.bbbb;\n"; break;
+    case GX_CTF_RG8: fragment += "  return c.rrrg;\n"; break;
+    case GX_CTF_GB8: fragment += "  return c.gggb;\n"; break;
+    case GX_TF_Z8: fragment += "  return c.rrrr;\n"; break;
+    case GX_CTF_Z4: fragment += four + "  return c.rrrr;\n"; break;
+    case GX_CTF_Z8M: fragment += "  return c.gggg;\n"; break;
+    case GX_CTF_Z8L: fragment += "  return c.bbbb;\n"; break;
+    case GX_TF_Z16: fragment += "  return c.rrrg;\n"; break;
+    case GX_CTF_Z16L: fragment += "  return c.gggb;\n"; break;
+    // A copy of the picture as indices into a palette with 256 or 16 colors
+    case 0xfe: fragment += "  return tex2D(t1, float2((floor(c.r * 255.0 + 0.5) + 0.5) / 256.0, 0.5));\n"; break;
+    case 0xfd: fragment += "  return tex2D(t1, float2((floor(c.r * 15.0 + 0.5) + 0.5) / 16.0, 0.5));\n"; break;
+    default: fragment += "  return c;\n"; break;
+    }
+    fragment += "}\n";
+    program.id = compileProgram(vertex, fragment.c_str(), "copy");
+    const vglVertexField fields[] = {{"aPos", SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0}, {"aTex0", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 12}};
+    if (program.id) {
+        vglProgramVertexLayout(program.id, fields, 2, 20);
+    }
+    applied.program = ~0u;
+    return program;
+}
+
+// Fills the bound frame buffer (width x height) with a part of the texture at unit 0, in coordinates from 0 to 1
+void blit(int kind, uint32_t width, uint32_t height, float left, float top, float right, float bottom) {
+    const GLuint program = blitProgram(kind).id;
+    if (!program) {
+        return;
+    }
+    useProgram(program);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    applied.blend = applied.depth = applied.mask = applied.cull = ~0u;
+    applied.offset = applied.offsetScale = 0.f;
+    applied.scissor[2] = -2;
+    g_gxState.dirty |= DirtyAll;  // Textures of the units have changed
+    const float corners[4][5] = {{-1, 1, 0, left, top}, {1, 1, 0, right, top}, {-1, -1, 0, left, bottom}, {1, -1, 0, right, bottom}};
+    auto* vertices = chunkAlloc(vertexChunk, sizeof(corners));
+    memcpy(vertices, corners, sizeof(corners));
+    auto* indices = reinterpret_cast<uint16_t*>(chunkAlloc(indexChunk, 12));
+    static const uint16_t order[] = {0, 1, 2, 2, 1, 3};
+    memcpy(indices, order, sizeof(order));
+    vglDirectViewport(width * 0.5f, width * 0.5f, height * 0.5f, height * -0.5f, 0.5f, 0.5f);
+    vglDrawProgramDirect(program, vertices, indices, 6, nullptr, 0, nullptr, 0);
+}
+
+void clearTarget(bool color, bool alpha, bool depth, const Vec4<float>& value, float depthValue) {
+    if (!color && !alpha && !depth) {
+        return;
+    }
+    glColorMask(color, color, color, alpha);
+    applied.mask = ~0u;
+    glDepthMask(depth);
+    applied.depth = ~0u;
+    glClearColor(value[0], value[1], value[2], value[3]);
+    glClearDepthf(depthValue);
+    glClear((color || alpha ? GL_COLOR_BUFFER_BIT : 0) | (depth ? GL_DEPTH_BUFFER_BIT : 0));
+}
+
+// --- Depth for the CPU ---------------------------------------------------------------------------------------------
+
+constexpr uint32_t PeekWidth = 80, PeekHeight = 56;
+std::atomic<bool> peekRequested{false};
+int peekAt = 0;
+uint32_t peekFrame[3]{};
+uint32_t peekData[PeekWidth * PeekHeight];
+bool peekValid = false;
+
+void peekEndFrame() {
+    // What was drawn two frames ago is finished
+    const int old = (peekAt + 1) % 3;
+    if (peekFrame[old] && peeks[old].framebuffer && frame - peekFrame[old] >= 2) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, peeks[old].color);
+        if (const void* data = vglGetTexDataPointer(GL_TEXTURE_2D)) {
+            memcpy(peekData, data, sizeof(peekData));
+            peekValid = true;
+        }
+        peekFrame[old] = 0;
+        g_gxState.dirty |= DirtyTextures;
+    }
+    if (!peekRequested.exchange(false)) {
+        return;
+    }
+    peekAt = old;
+    Target& t = peeks[peekAt];
+    if (!t.framebuffer) {
+        makeTarget(t, PeekWidth, PeekHeight, 0);
+    }
+    const GLuint depth = depthTexture(efb);
+    glBindFramebuffer(GL_FRAMEBUFFER, t.framebuffer);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, depth);
+    blit(GX_TF_Z24X8, PeekWidth, PeekHeight, 0.f, 0.f, 1.f, 1.f);
+    peekFrame[peekAt] = frame;
+}
+}  // namespace
+
+void* streamAlloc(uint32_t size) { return chunkAlloc(vertexChunk, size); }
+
+uint32_t vertexSize(GXVtxFmt fmt) {
+    auto& s = g_gxState;
+    if (s.lastVtxFmt == fmt) {
+        return s.lastVtxSize;
+    }
+    uint32_t size = 0;
+    for (int i = GX_VA_PNMTXIDX; i <= GX_VA_TEX7; ++i) {
+        const auto attr = static_cast<GXAttr>(i);
+        const auto& format = s.vtxFmts[fmt].attrs[i];
+        const bool three = i == GX_VA_NRM && format.cnt == GX_NRM_NBT3;
+        switch (s.vtxDesc[i]) {
+        case GX_NONE: break;
+        case GX_DIRECT: size += comp_type_size(attr, format.type) * comp_cnt_count(attr, format.cnt); break;
+        case GX_INDEX8: size += three ? 3 : 1; break;
+        case GX_INDEX16: size += three ? 6 : 2; break;
+        }
+    }
+    s.lastVtxFmt = fmt;
+    s.lastVtxSize = size;
+    return size;
+}
+
+void flushDraws() {
+    if (batch.indexCount) {
+        drawNow(batch.vertices, batch.indices, batch.indexCount);
+        batch = {};
+    }
+}
+
+void setSky(bool on) {
+    flushDraws();
+    sky = on;
+    g_gxState.dirty |= DirtyPipeline;
+}
+
+void drawVertices(GXPrimitive prim, GXVtxFmt fmt, uint32_t vertexCount, const uint8_t* vertices, const uint16_t* indices,
+                  uint32_t indicesCount, bool isStatic) {
+    DetailTimed time(Part::Draw);
+    clearNow();
+    if (vertexCount == 0 || !prepare(prim, fmt) || scissor.width <= 0 || scissor.height <= 0) {
+        return;
+    }
+    if (!batch.indexCount) {  // A change of it has drawn everything that waited
+        setScissor(scissor.x, scissor.y, scissor.width, scissor.height);
+    }
+    frameStats.vertices += vertexCount;
+    const auto& format = current.format;
+    if (current.lineMode != 0) {
+        flushDraws();
+        drawLines(prim, vertexCount, vertices);
+        return;
+    }
+    if (isStatic) {
+        if (const Mesh* mesh = findMesh(format, prim, vertexCount, vertices, indices, indicesCount)) {
+            flushDraws();
+            frameStats.meshes++;
+            drawNow(mesh->memory + mesh->vertexOffset, reinterpret_cast<uint16_t*>(mesh->memory), mesh->indices);
+            return;
+        }
+    }
+    const uint32_t count = indices ? indicesCount : indexCount(prim, vertexCount);
+    if (count == 0) {
+        return;
+    }
+    frameStats.streamed += vertexCount;
+    const uint32_t bytes = vertexCount * format.stride;
+    // Right behind the waiting draw?
+    if (batch.indexCount) {
+        uint8_t* const vertexEnd = batch.vertices + batch.vertexCount * format.stride;
+        uint8_t* const indexEnd = reinterpret_cast<uint8_t*>(batch.indices + batch.indexCount);
+        if (vertexEnd != vertexChunk.at || indexEnd != indexChunk.at || vertexEnd + bytes > vertexChunk.end ||
+            indexEnd + count * 2 > indexChunk.end || batch.vertexCount + vertexCount > 65535) {
+            flushDraws();
+        } else {
+            vertexChunk.at += bytes;
+            indexChunk.at += count * 2;
+            frameStats.merged++;
+        }
+    }
+    if (!batch.indexCount) {
+        batch.vertices = chunkAlloc(vertexChunk, bytes);
+        batch.indices = reinterpret_cast<uint16_t*>(chunkAlloc(indexChunk, count * 2));
+    }
+    DetailTimed geometry(Part::Geometry);
+    decodeVertices(format, vertices, batch.vertices + batch.vertexCount * format.stride, vertexCount);
+    uint16_t* out = batch.indices + batch.indexCount;
+    if (indices) {
+        for (uint32_t i = 0; i < count; i++) {
+            uint16_t index;
+            memcpy(&index, indices + i, 2);
+            out[i] = index + batch.vertexCount;
+        }
+    } else {
+        makeIndices(out, prim, batch.vertexCount, vertexCount);
+    }
+    batch.vertexCount += vertexCount;
+    batch.indexCount += count;
+}
+
+void initRenderer() {
+    initShaders();
+    makeTarget(efb, options.width, options.height, 0);
+    glStencilMask(0);
+    beginFrame();
+}
+
+void beginFrame() {
+    target = &efb;
+    efbIsDisplay = vglUseDisplayBuffer(efb.framebuffer);  // Saves a pass
+    if (finishShaders()) {
+        applied.program = ~0u;
+        current.program = nullptr;
+        g_gxState.dirty |= DirtyAll;
+    }
+    clearWaits = true;
+    aurora::gfx::convertLater();
+}
+
+void endFrame() {
+    flushDraws();
+    copyLater(false);
+    clearNow();
+    {
+        Timed time(Part::EndPeek);
+        peekEndFrame();
+    }
+    {
+        Timed time(Part::EndBlit);
+        if (!efbIsDisplay) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, efb.color);
+        blit(GX_TF_RGBA8, 960, 544, 0.f, 0.f, 1.f, 1.f);
+        }
+    }
+    {
+        Timed time(Part::Swap);
+        vglSwapBuffers(GL_FALSE);
+    }
+    vertexChunk = indexChunk = {};
+    frame++;
+    if (frame % 64 == 0) {
+        cleanMeshes();
+    }
+    beginFrame();
+}
+}  // namespace vita
+
+// --- The part of Aurora's interface that its other files need --------------------------------------------------------
+
+namespace aurora::gfx {
+using namespace vita;
+
+Vec2<uint32_t> get_render_target_size() noexcept { return {target->width, target->height}; }
+bool is_offscreen() noexcept { return target != &efb; }
+
+void set_viewport(const Viewport& value) noexcept {
+    if (vita::viewport != value) {
+        flushDraws();
+        vita::viewport = value;
+        gx::g_gxState.dirty |= gx::DirtyUniform;  // Fog and lines depend on it
+    }
+}
+
+void set_scissor(const ClipRect& value) noexcept {
+    if (vita::scissor != value) {
+        flushDraws();
+        vita::scissor = value;
+    }
+}
+
+static Viewport efbViewport;
+static ClipRect efbScissor;
+
+void begin_offscreen(uint32_t width, uint32_t height) {
+    flushDraws();
+    copyLater(true);  // What gets drawn there is mostly made from it, and now it needs no pass in between
+    offscreenClear.waits = false;
+    if (target == &efb) {
+        efbViewport = vita::viewport;
+        efbScissor = vita::scissor;
+    }
+    target = nullptr;
+    offscreens.reserve(16);
+    for (auto& t : offscreens) {
+        if (t.width == width && t.height == height) target = &t;
+    }
+    if (!target) {
+        if (offscreens.size() == 16) {
+            Log.fatal("too many frame buffers");
+        }
+        offscreens.emplace_back();
+        target = &offscreens.back();
+        makeTarget(*target, width, height, 0);
+    }
+    bindTarget();
+    glDisable(GL_SCISSOR_TEST);
+    clearTarget(true, true, true, {0.f, 0.f, 0.f, 0.f}, 1.f);
+    set_viewport({0.f, 0.f, static_cast<float>(width), static_cast<float>(height), 0.f, 1.f});
+    set_scissor({0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)});
+}
+
+void end_offscreen() {
+    flushDraws();
+    offscreenClear.waits = false;
+    target = &efb;
+    set_viewport(efbViewport);
+    set_scissor(efbScissor);
+    bindTarget();
+}
+
+static void copyInto(const TextureHandle& texture, const Target& from, GLuint source, ClipRect rect, int kind, bool depth) {
+    const auto& gl = texture->texture.gl;
+    if (!gl->framebuffer) {
+        Target t;
+        makeTarget(t, texture->size.width, texture->size.height, gl->id);
+        gl->framebuffer = t.framebuffer;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, gl->framebuffer);
+    bindRaw(0, source, depth ? GL_NEAREST : GL_LINEAR);
+    const float w = from.width, h = from.height;
+    blit(kind, texture->size.width, texture->size.height, rect.x / w, rect.y / h, (rect.x + rect.width) / w, (rect.y + rect.height) / h);
+    bindTarget();
+}
+}  // namespace aurora::gfx
+
+namespace vita {
+bool copyWhenUsed = false;
+namespace {
+void copyLater(bool now) {
+    if (now && waitingCopy.texture) {
+        const auto copy = std::exchange(waitingCopy, {});
+        aurora::gfx::copyInto(copy.texture, efb, efb.color, copy.rect, copy.kind, false);
+        frameStats.copies++;
+    }
+    waitingCopy = {};
+}
+}  // namespace
+}  // namespace vita
+
+namespace aurora::gfx {
+void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
+                       Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt format, GXPixelFmt pixelFormat) {
+    flushDraws();
+    clearNow();
+    const bool depth = gx::is_depth_format(format);
+    const int kind = format | (gx::efb_has_alpha(pixelFormat) ? 0 : 0x100);
+    if (waitingCopy.texture == texture) copyLater(false);
+    if (rect.width > 0 && rect.height > 0 && texture->texture.gl) {
+        if (copyWhenUsed && target == &efb && !depth && !clearColor && !clearAlpha && !clearDepth) {
+            copyLater(true);
+            waitingCopy = {texture, rect, kind};
+            return;
+        }
+        frameStats.copies++;
+        copyInto(texture, *target, depth ? depthTexture(*target) : target->color, rect, kind, depth);
+    }
+    if (target != &efb) {
+        if (clearColor || clearAlpha || clearDepth) {
+            offscreenClear = {true, clearColor, clearAlpha, clearDepth, rect, clearColorValue, 1.f - clearDepthValue};
+        }
+    } else if (clearColor || clearAlpha || clearDepth) {
+        setScissor(rect.x, rect.y, rect.width, rect.height);
+        clearTarget(clearColor, clearAlpha, clearDepth, clearColorValue, 1.f - clearDepthValue);
+    }
+}
+
+static std::vector<tex_palette_conv::ConvRequest> laterConversions;
+
+void convertLater() {
+    for (auto& request : laterConversions) queue_palette_conv(std::move(request));
+    laterConversions.clear();
+}
+
+void queue_palette_conv(tex_palette_conv::ConvRequest req) {
+    // Between two draws of the picture this costs 3 ms. If there is something in it already, that will do for this picture
+    if (req.known && target == &efb && !clearWaits) {
+        std::erase_if(laterConversions, [&](const auto& other) { return other.dst == req.dst; });
+        laterConversions.push_back(std::move(req));
+        return;
+    }
+    flushDraws();
+    const auto& gl = req.dst->texture.gl;
+    if (!gl->framebuffer) {
+        Target t;
+        makeTarget(t, req.dst->size.width, req.dst->size.height, gl->id);
+        gl->framebuffer = t.framebuffer;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, gl->framebuffer);
+    bindRaw(0, req.src->texture.gl->id, GL_NEAREST);
+    bindRaw(1, req.tlut->texture.gl->id, GL_NEAREST);
+    blit(req.variant == tex_palette_conv::Variant::FromFloat4 ? 0xfd : 0xfe, req.dst->size.width, req.dst->size.height, 0.f, 0.f, 1.f, 1.f);
+    bindTarget();
+}
+
+namespace tex_copy_conv {
+bool needs_conversion(GXTexFmt) { return true; }
+}  // namespace tex_copy_conv
+
+uint32_t align_uniform(uint32_t value) { return value; }
+Range push_uniform(const uint8_t*, size_t) { return {}; }
+
+namespace detail {
+Resources& resources() noexcept {
+    static Resources value;
+    return value;
+}
+}  // namespace detail
+
+namespace depth_peek {
+void request_snapshot() noexcept { peekRequested.store(true); }
+
+bool read_latest(uint16_t x, uint16_t y, uint32_t& z) noexcept {
+    if (!peekValid) {
+        return false;
+    }
+    const uint32_t px = std::min<uint32_t>(x * PeekWidth / 608, PeekWidth - 1), py = std::min<uint32_t>(y * PeekHeight / 448, PeekHeight - 1);
+    const uint32_t value = peekData[py * PeekWidth + px];  // Bytes: high, middle, low
+    z = (value & 0xff) << 16 | (value & 0xff00) | ((value >> 16) & 0xff);
+    return true;
+}
+}  // namespace depth_peek
+}  // namespace aurora::gfx

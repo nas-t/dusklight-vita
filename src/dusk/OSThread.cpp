@@ -17,7 +17,11 @@
 #include <memory>
 
 #include "JSystem/JKernel/JKRHeap.h"
+#if TARGET_VITA
+#include <tracy/Tracy.hpp>
+#else
 #include "common/TracySystem.hpp"
+#endif
 #include "dusk/main.h"
 #include "dusk/os.h"
 

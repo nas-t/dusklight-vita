@@ -60,6 +60,9 @@ extern "C" struct vgl_scene_entry {
 namespace vita {
 bool detailTimes = false;
 Options options;
+int testEffects = -1;
+float occlusion = 0.0f;
+bool occlusionOnly = false;
 
 uint64_t micros() { return sceKernelGetProcessTimeWide(); }
 
@@ -78,7 +81,7 @@ void report() {
     if (now - reportStart < 5000000) {
         return;
     }
-    static const char* names[] = {"game", "wait", "gx", "geometry", "draw", "textures", "shaders", "swap", "end", "caches", "peek", "blit", "steps"};
+    static const char* names[] = {"game", "wait", "gx", "geometry", "draw", "textures", "shaders", "swap", "end", "caches", "peek", "blit", "steps", "rest"};
     char line[600];
     int n = snprintf(line, sizeof(line), "%.1f fps, longest %u ms |", reportFrames * 1e6 / double(now - reportStart), longestFrame / 1000);
     for (int i = 0; i < static_cast<int>(Part::Count); i++) {
@@ -109,6 +112,16 @@ void report() {
     reportFrames = longestFrame = 0;
 }
 
+std::atomic<uint32_t> sentAt[4], restTime{0}, restCount{0};
+uint32_t picturesSent = 0, picturesDone = 0;  // Each used by one thread only
+
+void pictureDone(void*) {  // On the thread that shows the pictures, when the GPU has finished one
+    const uint32_t rest = static_cast<uint32_t>(micros()) - sentAt[picturesDone++ % 4].load();
+    addTime(Part::Rest, rest);
+    restTime.fetch_add(rest);
+    restCount.fetch_add(1);
+}
+
 void initGl() {
     vglSetCircularPoolSize(24 * 1024 * 1024);
     vglSetParamBufferSize(8 * 1024 * 1024);
@@ -117,6 +130,7 @@ void initGl() {
     vglSetupRuntimeShaderCompiler(SHARK_OPT_FAST, 1, 0, 1);
     // Leaves memory for the shader compiler, sound and the threads
     vglInitWithCustomThreshold(0, 960, 544, 20 * 1024 * 1024, 0, 0, 0, SCE_GXM_MULTISAMPLE_NONE);
+    vglSetDisplayCallback(pictureDone);
     vglWaitVblankStart(GL_TRUE);  // Only the thread that shows the pictures waits
     log("clocks: CPU %d, GPU %d, bus %d, crossbar %d MHz", scePowerGetArmClockFrequency(), scePowerGetGpuClockFrequency(),
         scePowerGetBusClockFrequency(), scePowerGetGpuXbarClockFrequency());
@@ -153,6 +167,13 @@ void endFrameOnGl() {
     vgl_scene_count = 0;
 }
 }  // namespace
+
+float gpuRest() {
+    const uint32_t count = restCount.exchange(0), time = restTime.exchange(0);
+    return count ? time / 1000.0f / count : 0.0f;
+}
+
+void pictureSent() { sentAt[picturesSent++ % 4].store(static_cast<uint32_t>(micros())); }
 
 void addTime(Part part, uint64_t us) {
     times[static_cast<int>(part)].fetch_add(static_cast<uint32_t>(us), std::memory_order_relaxed);
@@ -337,6 +358,8 @@ int shotThread(SceSize, void*) {
     return sceKernelExitDeleteThread(0);
 }
 
+std::vector<std::pair<uint32_t, int>> effectChanges;
+
 void readInputs() {
     const SceUID file = sceIoOpen(DATA_DIR "/play.txt", SCE_O_RDONLY, 0);
     if (file < 0) return;
@@ -347,6 +370,12 @@ void readInputs() {
     for (size_t at = 0; at < text.size(); at = text.find('\n', at) == std::string::npos ? text.size() : text.find('\n', at) + 1) {
         Input i{};
         Shot shot{};
+        unsigned from;
+        int mask;
+        if (sscanf(text.c_str() + at, "E %u %d", &from, &mask) == 2) {
+            effectChanges.push_back({from, mask});
+            continue;
+        }
         if (sscanf(text.c_str() + at, "S %u %31[^*\n]*%d", &shot.at, shot.name, &shot.count) >= 2) {
             shots.push_back(shot);
             continue;
@@ -365,6 +394,11 @@ void remotePad(SceCtrlData& pad) {
     if (first) {
         first = false;
         readInputs();
+    }
+    while (!effectChanges.empty() && effectChanges.front().first <= vita::micros() / 1000) {
+        vita::testEffects = effectChanges.front().second;
+        vita::log("effects %d", vita::testEffects);
+        effectChanges.erase(effectChanges.begin());
     }
     if (!inputs.empty()) {
         const uint32_t now = vita::micros() / 1000;

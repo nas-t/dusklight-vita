@@ -58,6 +58,7 @@
 #ifdef __vita__
 #include "helpers/vita_jobs.h"
 void vitaDrawSky(bool sky);
+void vitaOcclusion(uint32_t mode, float strength, float nearZ, float farZ, float scaleY);
 #endif
 
 #include <aurora/lib/window.hpp>
@@ -2431,6 +2432,11 @@ int mDoGph_Painter() {
 #endif
 
             GX_DEBUG_GROUP(dComIfGd_drawOpaListPacket);
+#ifdef __vita__
+            if (vita::occlusion > 0.0f) {
+                vitaOcclusion(vita::occlusionOnly, vita::occlusion, camera_p->view.near_, camera_p->view.far_, camera_p->view.projMtx[1][1]);
+            }
+#endif
 
 #if TARGET_PC
             dusk::mods::gfx_run_stage(GFX_STAGE_SCENE_AFTER_OPAQUE, &camera_p->view, view_port);

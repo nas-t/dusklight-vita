@@ -11,6 +11,7 @@
 #include "gx/gx_fmt.hpp"
 #include "gx/pipeline.hpp"
 #include "gx/texture.hpp"
+#include <fmt/format.h>
 
 #include <arm_neon.h>
 #include <absl/container/flat_hash_map.h>
@@ -1172,15 +1173,16 @@ const Program& blitProgram(int kind) {
     return program;
 }
 
-// Fills the bound frame buffer (width x height) with a part of the texture at unit 0, in coordinates from 0 to 1
-void blit(int kind, uint32_t width, uint32_t height, float left, float top, float right, float bottom) {
-    const GLuint program = blitProgram(kind).id;
-    if (!program) {
-        return;
-    }
+void fillScreen(GLuint program, uint32_t width, uint32_t height, float left, float top, float right, float bottom, bool multiply = false,
+                const void* uniforms = nullptr, int uniformSize = 0) {
     useProgram(program);
     glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_BLEND);
+    if (multiply) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+    } else {
+        glDisable(GL_BLEND);
+    }
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
@@ -1197,7 +1199,14 @@ void blit(int kind, uint32_t width, uint32_t height, float left, float top, floa
     static const uint16_t order[] = {0, 1, 2, 2, 1, 3};
     memcpy(indices, order, sizeof(order));
     vglDirectViewport(width * 0.5f, width * 0.5f, height * 0.5f, height * -0.5f, 0.5f, 0.5f);
-    vglDrawProgramDirect(program, vertices, indices, 6, nullptr, 0, nullptr, 0);
+    vglDrawProgramDirect(program, vertices, indices, 6, nullptr, 0, uniforms, uniformSize);
+}
+
+// Fills the bound frame buffer (width x height) with a part of the texture at unit 0, in coordinates from 0 to 1
+void blit(int kind, uint32_t width, uint32_t height, float left, float top, float right, float bottom) {
+    if (const GLuint program = blitProgram(kind).id) {
+        fillScreen(program, width, height, left, top, right, bottom);
+    }
 }
 
 void clearTarget(bool color, bool alpha, bool depth, const Vec4<float>& value, float depthValue) {
@@ -1283,6 +1292,96 @@ void flushDraws() {
     }
 }
 
+// --- Ambient occlusion ---------------------------------------------------------------------------------------------
+// In half the size: pairs of points on opposite sides of a pixel. 1 / distance is even across a flat surface, however it
+// lies. So a pair whose average is nearer than the pixel means a hollow there, and no normals are needed. Every pixel of
+// a square of 4 x 4 looks into other directions, and the second pass takes the average of such a square.
+
+static GLuint occlusion, blur, show, noise;
+static Target occlusionTargets[2];
+
+void initOcclusion() {
+    if (!occlusion) {
+        static const float points[][2] = {{0.24f, 0.08f}, {-0.22f, 0.55f}, {0.82f, -0.40f}};
+        std::string body =
+            "  float d = depth(uv);\n"
+            "  float w = f[0].x + f[0].y * d;\n"
+            "  float z = 1.0 / w;\n"
+            "  float radius = min(f[0].z * w, 0.07);\n"
+            "  float4 turn = tex2D(t1, uv * f[1].xy) * 2.0 - 1.0;\n"
+            "  float2 a = turn.xy * radius * float2(f[1].z, 1.0);\n"
+            "  float2 b = float2(-turn.y, turn.x) * radius * float2(f[1].z, 1.0);\n"
+            "  float scale = z * z * f[0].w;\n"  // To the height above the surface, in radii
+            "  float sum = 0.0;\n  float2 o;\n  float h;\n";
+        for (const auto& p : points) {
+            body += fmt::format("  o = a * {:.2f} + b * {:.2f};\n"
+                                "  h = ((depth(uv + o) + depth(uv - o)) * 0.5 - d) * f[0].y * scale;\n"
+                                "  sum += saturate(h * {:.2f} - 0.06) * saturate(2.0 - h);\n", p[0], p[1], 1.6f / std::hypot(p[0], p[1]));
+        }
+        body += "  float fade = saturate(z * f[2].x + f[2].y);\n"
+                "  result = float4(1.0 - saturate(sum * f[1].w) * fade * f[2].z, saturate(log2(z) * 0.0625), 0.0, 1.0);\n";
+        occlusion = screenProgram("", body.c_str(), 3, 2, true, "occlusion");
+        blur = screenProgram("",
+            "  float key = tex2D(t0, uv).y;\n"
+            "  float2 s0 = tex2D(t0, uv + f[0].xy).xy;\n  float2 s1 = tex2D(t0, uv + f[0].zy).xy;\n"
+            "  float2 s2 = tex2D(t0, uv + f[0].xw).xy;\n  float2 s3 = tex2D(t0, uv + f[0].zw).xy;\n"
+            "  float4 same = saturate(1.5 - abs(float4(s0.y, s1.y, s2.y, s3.y) - key) * 100.0) + 0.001;\n"
+            "  float value = dot(same, float4(s0.x, s1.x, s2.x, s3.x)) / dot(same, float4(1.0, 1.0, 1.0, 1.0));\n"
+            "  result = float4(value, value, value, 1.0);\n", 1, 1, false, "occlusion blur");
+        show = screenProgram("", "  float value = tex2D(t0, uv + f[0].xy).x;\n  result = float4(value, value, value, 1.0);\n", 1, 1, false, "occlusion show");
+        applied.program = ~0u;
+        uint8_t turns[16][4];
+        static const uint8_t order[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+        for (int i = 0; i < 16; i++) {
+            const float angle = order[i] * (3.14159265f / 16.f), length = 0.7f + 0.3f * ((order[i] * 7) % 16) / 15.f;
+            turns[i][0] = static_cast<uint8_t>(std::lround((std::cos(angle) * length * 0.5f + 0.5f) * 255.f));
+            turns[i][1] = static_cast<uint8_t>(std::lround((std::sin(angle) * length * 0.5f + 0.5f) * 255.f));
+            turns[i][2] = turns[i][3] = 255;
+        }
+        glGenTextures(1, &noise);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, noise);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, turns);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        for (auto& t : occlusionTargets) makeTarget(t, efb.width / 2, efb.height / 2, 0);
+        bindTarget();
+    }
+}
+
+void drawOcclusion(bool only, float strength, float nearZ, float farZ, float scaleY) {
+    flushDraws();
+    if (target != &efb || !(nearZ > 0.f) || !(farZ > nearZ)) {
+        return;
+    }
+    initOcclusion();
+    if (!occlusion || !blur || !show) {
+        return;
+    }
+    auto& targets = occlusionTargets;
+    const uint32_t width = targets[0].width, height = targets[0].height;
+    constexpr float Radius = 70.f, Points = 3.f;  // Of the game's units, a grown-up is about 170 tall
+    const GLuint depth = depthTexture(efb);
+    glBindFramebuffer(GL_FRAMEBUFFER, targets[0].framebuffer);
+    bindRaw(0, depth, GL_NEAREST);
+    bindRaw(1, noise, GL_NEAREST);
+    const float first[3][4] = {{1.f / nearZ, 1.f / farZ - 1.f / nearZ, Radius * scaleY * 0.5f, 1.f / Radius},
+                               {width / 4.f, height / 4.f, static_cast<float>(height) / width, 1.4f / Points},
+                               {-1.f / 3000.f, 5000.f / 3000.f, strength * 0.6f, 0.f}};
+    fillScreen(occlusion, width, height, 0.f, 0.f, 1.f, 1.f, false, first, sizeof(first));
+    glBindFramebuffer(GL_FRAMEBUFFER, targets[1].framebuffer);
+    bindRaw(0, targets[0].color, GL_LINEAR);
+    // Four points between four pixels each make a square of 4 x 4, half a pixel away from the middle
+    const float x = 1.f / width, y = 1.f / height;
+    const float second[4] = {-1.5f * x, -1.5f * y, 0.5f * x, 0.5f * y};
+    fillScreen(blur, width, height, 0.f, 0.f, 1.f, 1.f, false, second, sizeof(second));
+    bindTarget();
+    bindRaw(0, targets[1].color, GL_LINEAR);
+    const float third[4] = {0.5f * x, 0.5f * y, 0.f, 0.f};
+    fillScreen(show, efb.width, efb.height, 0.f, 0.f, 1.f, 1.f, !only, third, sizeof(third));
+    frameStats.copies += 2;
+}
+
 void setSky(bool on) {
     flushDraws();
     sky = on;
@@ -1357,6 +1456,9 @@ void initRenderer() {
     initShaders();
     makeTarget(efb, options.width, options.height, 0);
     glStencilMask(0);
+    if (options.effects) {
+        initOcclusion();  // Not later, since it takes a moment
+    }
     beginFrame();
 }
 
@@ -1391,6 +1493,7 @@ void endFrame() {
     }
     {
         Timed time(Part::Swap);
+        pictureSent();
         vglSwapBuffers(GL_FALSE);
     }
     vertexChunk = indexChunk = {};

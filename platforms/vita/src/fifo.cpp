@@ -446,6 +446,15 @@ void vitaEndLeaves() {
 }
 
 // Between two calls everything lies as far away as possible and changes no depth
+void vitaOcclusion(uint32_t mode, float strength, float nearZ, float farZ, float scaleY) {
+    aurora::gx::fifo::write_u8(GX_AURORA);
+    aurora::gx::fifo::write_u16(0x00f2);
+    aurora::gx::fifo::write_u8(mode);
+    for (float value : {strength, nearZ, farZ, scaleY}) {
+        aurora::gx::fifo::write_f32(value);
+    }
+}
+
 void vitaDrawSky(bool sky) {
     aurora::gx::fifo::write_u8(GX_AURORA);
     aurora::gx::fifo::write_u16(0x00f0);

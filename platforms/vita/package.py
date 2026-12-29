@@ -83,7 +83,7 @@ def pack(b, elf):
         return False
     # -at: 0x12800000 not needed; ATTRIBUTE2 12 asks for the extended memory budget
     run(b.tool("vita-make-fself"), "-c", velf, eboot)
-    run(b.tool("vita-mksfoex"), "-s", f"TITLE_ID={TITLE_ID}", "-d", "ATTRIBUTE2=12", "-s", "APP_VER=00.01", "Dusklight", sfo)
+    run(b.tool("vita-mksfoex"), "-s", f"TITLE_ID={TITLE_ID}", "-d", "ATTRIBUTE2=12", "-s", "APP_VER=01.00", "Dusklight", sfo)
     files = [(f, "sce_sys/" + str(f.relative_to(b.VITA / "sce_sys")).replace("\\", "/")) for f in sorted((b.VITA / "sce_sys").rglob("*")) if f.is_file()]
     shaders = b.VITA / "shaders.bin"  # Compiled during tests, so that nobody has to wait for the common ones
     if shaders.exists():

@@ -16,6 +16,7 @@ void log(const char* format, ...) __attribute__((format(printf, 1, 2)));
 
 // platform.cpp
 struct Options {
+    int effects = 1;  // 1: better effects where there is time left, instead of 60 pictures, 2: always, 0: never, see Effect
     int fps = 0;  // 30, 60 (pictures between the steps of the game) or 0: 60 where the Vita is fast enough
     int counts = 0;  // Seconds until counts.gcfn gets written, see pgo.cpp
     int record = 0;  // Seconds of sound to write to sound.raw, for tests
@@ -30,15 +31,21 @@ struct Options {
     int trace = 0;  // 1: time of every scene of the GPU, 2: of every draw, and the sources of the shaders. Slow.
 };
 extern Options options;
+
+enum Effect : uint32_t { Occlusion = 1, SoftBloom = 2, FineShadows = 4, OcclusionOnly = 8 /* to look at it */ };
+extern int testEffects;  // From play.txt, or -1
 void initSystem();       // Clocks, touch, power
 
 uint64_t micros();
+void importSaves(const char* gameName, const char* company);  // From other ports, see saves.cpp
 
 // Time spent in parts of a frame, written to the log every few seconds
-enum class Part { Game, FifoWait, Gx, Geometry, Draw, Textures, Shaders, Swap, End, EndCaches, EndPeek, EndBlit, Steps, Count };
+enum class Part { Game, FifoWait, Gx, Geometry, Draw, Textures, Shaders, Swap, End, EndCaches, EndPeek, EndBlit, Steps, Rest, Count };
 void addTime(Part part, uint64_t us);
 uint32_t totalTime(Part part);  // In us since the start, only differences mean something
 void dumpCounts();
+float gpuRest();  // For how many ms the GPU went on after a picture was sent, on average since the last call. 0 without pictures
+void pictureSent();  // When the last command of a picture is on its way to the GPU
 struct Timed {
     Part part;
     uint64_t start;

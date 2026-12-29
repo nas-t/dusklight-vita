@@ -225,6 +225,11 @@ void handle_aurora(ByteReader& reader) noexcept {
 
   if (subCmd == 0x00f0) {
     vita::setSky(reader.read<u8>() != 0);
+  } else if (subCmd == 0x00f2) {
+    const bool only = reader.read<u8>() != 0;
+    float values[4];
+    for (auto& value : values) value = reader.read<f32>();
+    vita::drawOcclusion(only, values[0], values[1], values[2], values[3]);
   } else if (subCmd == 0x00f1) {
     leaves.corners = reader.read<u16>();
     leaves.count = reader.read<u16>();

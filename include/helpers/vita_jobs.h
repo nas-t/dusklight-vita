@@ -36,6 +36,8 @@ void waitAll();
 
 namespace vita {
 extern bool moreSteps, drawDiscarded;  // f_pc_manager.cpp
+extern float occlusion;  // Strength of the ambient occlusion, 0 to 1
+extern bool occlusionOnly;  // Shows nothing else, for tests
 extern bool betweenSteps;  // The picture shows the same step of the game as the one before, moved on a little
 
 // fifo.cpp: base * matrix as the position matrix of a slot, and what it means for normals. The place in the

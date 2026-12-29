@@ -1,16 +1,9 @@
 name: Build
 
+# In this repository nothing is built by itself. The builds for the PC, macOS and phones are those of upstream and can be
+# started by hand (Actions, Build, Run workflow). The PS Vita is built with platforms/vita/build.py, see the README there.
 on:
-  push:
-    paths-ignore:
-      - '*.md'
-      - '*LICENSE'
-      - 'docs/**'
-  pull_request:
-    paths-ignore:
-      - '*.md'
-      - '*LICENSE'
-      - 'docs/**'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}

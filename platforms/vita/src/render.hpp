@@ -84,12 +84,16 @@ const Program& findProgram(const aurora::gx::ShaderConfig& config, uint32_t (&at
                            bool wait);
 bool finishShaders();  // Once in a frame. True if programs have become usable.
 GLuint compileProgram(const char* vertex, const char* fragment, const char* name);
+// A program of a fragment shader in the words of Cg, with uniforms f[size] and samplers t0, t1 .., that sets `result` for `uv`. With depths, depth(uv) reads t0
+GLuint screenProgram(const char* functions, const char* body, int size, int samplers, bool depths, const char* name);
 void initShaders();
 
 // --- draw_gl.cpp ---------------------------------------------------------------------------------------------------
 
 void flushDraws();
 void setSky(bool on);  // See vitaDrawSky
+// Darkens corners and what lies close to something else, from the depths so far. For an ordinary perspective
+void drawOcclusion(bool only, float strength, float nearZ, float farZ, float scaleY);
 void initRenderer();
 void beginFrame();
 extern bool copyWhenUsed;  // Applies to the next copy of the picture

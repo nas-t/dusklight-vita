@@ -11,6 +11,7 @@
 #include "SSystem/SComponent/c_API_graphic.h"
 #include "c/c_dylink.h"
 #include "d/d_com_inf_game.h"
+#include "d/d_item.h"
 #include "d/d_menu_window.h"
 #include "f_ap/f_ap_game.h"
 #include "f_op/f_op_msg.h"
@@ -76,6 +77,7 @@ bool JKRHeap::dump_sort() { return true; }
 
 namespace {
 bool skipDiscarded = true;  // jobs=0 or 1 in args.txt: draw them, to compare
+bool equip = false;  // With stage=: Link has what he needs for the bosses, for tests
 std::string isoPath = DATA_DIR "/game.iso";
 
 // ux0:data/dusklight/args.txt, a setting in every line: width=720, stage=F_SP103,0,0,-1, game.bloomMode=0
@@ -109,9 +111,11 @@ void readArguments() {
         else if (name == "trace") vita::options.trace = number, vita::detailTimes = number != 0;
         else if (name == "jobs") vita::jobs::enabled = number & 1, skipDiscarded = number & 2, vita::jobs::disabled = number >> 2;
         else if (name == "fps") vita::options.fps = number;
+        else if (name == "effects") vita::options.effects = number;
         else if (name == "log") vita::logLevel(number);
         else if (name == "iso") isoPath = value;
         else if (name == "develop") mDoMain::developmentMode = number, dusk::OSReportReallyForceEnable = number != 0;
+        else if (name == "equip") equip = number != 0;
         else if (name == "save") dusk::SaveRequested = number;
         else if (name == "stage") {
             char stage[16] = {};
@@ -137,6 +141,19 @@ void defaults() {
     s.backend.wasPresetChosen.setValue(true);
     s.audio.masterVolume.setValue(100);  // The Vita has buttons for it
     s.audio.outputMode.setValue(dusk::AudioOutputMode::StereoSpeakers);
+}
+
+void giveEquipment() {
+    for (int item : {dItemNo_WEAR_KOKIRI_e, dItemNo_WEAR_ZORA_e, dItemNo_SWORD_e, dItemNo_MASTER_SWORD_e, dItemNo_HYLIA_SHIELD_e,
+                     dItemNo_BOOMERANG_e, dItemNo_KANTERA_e, dItemNo_SPINNER_e, dItemNo_HVY_BOOTS_e, dItemNo_BOW_e, dItemNo_HAWK_EYE_e,
+                     dItemNo_IRONBALL_e, dItemNo_COPY_ROD_e, dItemNo_HOOKSHOT_e, dItemNo_W_HOOKSHOT_e, dItemNo_BOMB_IN_BAG_e}) {
+        execItemGet(static_cast<u8>(item));
+    }
+    dComIfGs_setSelectEquipClothes(dItemNo_WEAR_KOKIRI_e);
+    dComIfGs_setSelectEquipSword(dItemNo_MASTER_SWORD_e);
+    dComIfGs_setSelectEquipShield(dItemNo_HYLIA_SHIELD_e);
+    dComIfGs_setMaxLife(100);
+    dComIfGs_setLife(80);
 }
 
 void showBetween(bool on) {
@@ -207,10 +224,64 @@ private:
     char lastStage[9] = {};
 };
 
+// Effects beyond the GameCube, as an alternative to 60 pictures per second
+void setEffects(uint32_t effects) {
+    auto& game = dusk::getSettings().game;
+    const float goal = effects & (vita::Occlusion | vita::OcclusionOnly) ? 1.0f : 0.0f;
+    vita::occlusion += std::clamp(goal - vita::occlusion, -1.0f / 16, 1.0f / 16);  // Comes and goes slowly
+    vita::occlusionOnly = effects & vita::OcclusionOnly;
+    game.bloomMode.setValue(effects & vita::SoftBloom ? dusk::BloomMode::Dusk : dusk::BloomMode::Classic);
+    game.shadowResolutionMultiplier.setValue(effects & vita::FineShadows ? 2 : 1);
+}
+
+// Shows the effects where the GPU has enough time left. Each second it looks at the last one.
+// A picture has 33 ms, and the effects take up to 7 of them. Less than 5 ms: a black screen.
+class EffectChoice {
+public:
+    uint32_t frame() {
+        const uint64_t now = vita::micros(), passed = now - start;
+        if (passed >= 1000000) {
+            const float rest = vita::gpuRest();
+            if (passed < 1500000 && rest > 0.0f) second(rest);
+            start = now;
+        }
+        return on || vita::options.effects > 1 ? vita::Occlusion | vita::FineShadows : 0;
+    }
+
+private:
+    void second(float rest) {
+        const char* stage = dComIfGp_getStartStageName();
+        if (strncmp(stage, lastStage, sizeof(lastStage) - 1) != 0) {
+            strncpy(lastStage, stage, sizeof(lastStage) - 1);
+            pause = 8;
+            waits = count = 0;
+        }
+        if (waits > 0) {
+            waits--;
+            return;
+        }
+        count = (on ? rest > 32.0f : rest > 5.0f && rest < 18.0f) ? count + (rest > 45.0f ? 2 : 1) : 0;
+        if (count < 2) return;
+        on = !on;
+        count = 0;
+        if (!on) {
+            waits = pause;
+            pause = std::min(pause * 2, 64);
+        }
+        vita::log("effects %s, the GPU took %.1f ms after a picture was sent", on ? "on" : "off", rest);
+    }
+
+    uint64_t start = 0;
+    int count = 0, waits = 0, pause = 8;
+    bool on = false;
+    char lastStage[9] = {};
+};
+
 // The game always runs with 30 steps per second. With pictures in between (fps=60) it is shown one step late. When drawing takes longer, there are two steps before the next picture.
 void mainLoop() {
     showBetween(vita::options.fps > 30);
     FrameRate rate;
+    EffectChoice choice;
     dusk::game_clock::initialize();
     while (dusk::IsRunning) {
         aurora_update();
@@ -218,6 +289,10 @@ void mainLoop() {
         while (timing->numSimTicks == 0 && !timing->interpolating) {
             sceKernelDelayThread(500);
             timing = &dusk::game_clock::advance();
+        }
+        if (vita::options.effects || vita::testEffects >= 0) {
+            const uint32_t chosen = vita::options.effects ? choice.frame() : 0;
+            setEffects(vita::testEffects >= 0 ? vita::testEffects : chosen);
         }
         aurora_begin_frame();
         VIWaitForRetrace();
@@ -241,6 +316,10 @@ void mainLoop() {
                 dusk::processGameCombos();
                 vita::Timed step(vita::Part::Steps);
                 fapGm_Execute();
+                if (equip && !dusk::StageRequested.set) {  // The place is chosen, but not loaded yet
+                    equip = false;
+                    giveEquipment();
+                }
                 mDoAud_Execute();
                 dusk::game_clock::commit_sim_tick();
             }
@@ -250,7 +329,7 @@ void mainLoop() {
             dusk::interp::end_presentation();
         }
         aurora_end_frame();
-        if (vita::options.fps == 0) {
+        if (vita::options.fps == 0 && !vita::options.effects) {
             rate.frame(timing->numSimTicks, timing->interpolating);
         }
         if (vita::options.counts && vita::micros() > vita::options.counts * 1000000ull) {
@@ -317,6 +396,7 @@ int main(int argc, char* argv[]) {
     }
     dusk::IsGameLaunched = true;
     dusk::version::init();
+    vita::importSaves(dusk::version::getDiskID().gameName, dusk::version::getDiskID().company);
     if (dusk::version::isRegionPal()) {
         selectedLanguage = static_cast<u8>(dusk::getSettings().game.language.getValue());
     }

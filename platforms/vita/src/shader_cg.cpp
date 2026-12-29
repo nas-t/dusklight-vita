@@ -1119,6 +1119,38 @@ GLuint compileProgram(const char* vertex, const char* fragment, const char* name
     return vs && fs ? linkProgram(vs, fs, name) : 0;
 }
 
+GLuint screenProgram(const char* functions, const char* body, int size, int samplers, bool depths, const char* name) {
+    const std::string vertexBody = "  oPos = float4(aPos, 1.0);\n  oTex = aTex0;\n";
+    std::string cgVertex = "void main(float3 aPos, float2 aTex0, out float4 oPos : POSITION, out float2 oTex : TEXCOORD0) {\n" + vertexBody + "}\n";
+    std::string vertex = GlslPrelude;
+    vertex += "layout(location = 0) in vec3 aPos;\nlayout(location = 1) in vec2 aTex0;\nlayout(location = 0) out vec2 oTex;\n"
+              "out gl_PerVertex { vec4 gl_Position; };\n#define oPos gl_Position\nvoid main() {\n" + vertexBody + "}\n";
+    // Depths need 32 bits: tools/vsc.py translates what has a highp sampler with --no-half
+    std::string cgFragment = format("#define depth(at) tex2D<float>(t0, at)\nuniform float4 f[{}];\n", size), fragment = GlslPrelude;
+    fragment += "#define depth(at) texture(t0, at).x\n";
+    fragment += format("layout(push_constant) uniform Uniforms {{ vec4 f[{}]; }};\n", size);
+    for (int i = 0; i < samplers; i++) {
+        cgFragment += format("uniform sampler2D t{0} : TEXUNIT{0};\n", i);
+        fragment += format("layout(binding = {0}) uniform {1}sampler2D t{0};\n", i, depths ? "highp " : "");
+    }
+    cgFragment += format("{}float4 main(float2 uv : TEXCOORD0) : COLOR {{\n  float4 result;\n{}  return result;\n}}\n", functions, body);
+    fragment += format("layout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 oColor;\n{}void main() {{\n  float4 result;\n{}  oColor = result;\n}}\n",
+                       functions, body);
+    const auto stage = [](GLenum type, const std::string& glsl, const std::string& cg) {
+        const uint64_t hash = glslHash(type, glsl);
+        noteMissing(type, hash, glsl);
+        return findStage(type, cg, hash, true);
+    };
+    const GLuint vs = stage(GL_CG_VERTEX_SHADER_EXT, vertex, cgVertex), fs = stage(GL_CG_FRAGMENT_SHADER_EXT, fragment, cgFragment);
+    const GLuint program = vs && fs ? linkProgram(vs, fs, name) : 0;
+    const vglVertexField fields[] = {{"aPos", SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0}, {"aTex0", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 12}};
+    if (program && !vglProgramVertexLayout(program, fields, 2, 20)) {
+        Log.error("{}: vertex layout refused", name);
+        return 0;
+    }
+    return program;
+}
+
 void initShaders() {
     sceKernelCreateLwMutex(&jobLock, "shader_jobs", 0, 0, nullptr);
     sceKernelCreateLwMutex(&compilerLock, "shader_compiler", 0, 0, nullptr);

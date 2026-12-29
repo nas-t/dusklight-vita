@@ -503,16 +503,27 @@ void J3DModel::calc() {
         mCalcCallBack(this, 0);
     }
 
-#if TARGET_PC && !defined(__vita__)  // Nothing records there
+#if TARGET_PC
+#ifdef __vita__
+    if (!dusk::interp::should_capture()) {
+        return;
+    }
+#endif
     dusk::interp::vertex::capture(&mVertexBuffer, mDeformData);
 
     for (u16 i = 0; i < mModelData->getJointNum(); ++i) {
         dusk::interp::record_final_mtx(getAnmMtx(i));
     }
 
+#ifdef __vita__
+    if (mModelData->getWEvlpMtxNum() != 0) {
+        dusk::interp::record_later(reinterpret_cast<const Mtx*>(getWeightAnmMtx(0)), mModelData->getWEvlpMtxNum());
+    }
+#else
     for (u16 i = 0; i < mModelData->getWEvlpMtxNum(); ++i) {
         dusk::interp::record_final_mtx(getWeightAnmMtx(i));
     }
+#endif
 #endif
 }
 

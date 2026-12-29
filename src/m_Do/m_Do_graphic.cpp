@@ -56,6 +56,7 @@
 #include "helpers/endian.h"
 #include "helpers/gx_helper.h"
 #ifdef __vita__
+#include "helpers/vita_jobs.h"
 void vitaDrawSky(bool sky);
 #endif
 
@@ -2246,6 +2247,9 @@ int mDoGph_Painter() {
     #endif
 
     dComIfGp_setCurrentGrafPort(&ortho);
+#ifdef __vita__
+    if (!vita::betweenSteps)  // The maps change with the steps, and their textures stay
+#endif
     GX_DEBUG_GROUP(dComIfGd_drawCopy2D);
 
     #if DEBUG

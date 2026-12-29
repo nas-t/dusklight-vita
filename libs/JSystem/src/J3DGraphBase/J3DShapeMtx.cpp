@@ -308,7 +308,7 @@ void J3DDifferedTexMtx::loadExecute(f32 const (*param_0)[4]) {
 void J3DShapeMtxConcatView::loadMtxConcatView_PNGP(int slot, u16 drw) const {
 #ifdef __vita__
     if (J3DDifferedTexMtx::sTexGenBlock == NULL && !sNBTFlag &&
-        vita::queueMatrix(*j3dSys.getShapePacket()->getBaseMtxPtr(), j3dSys.getModelDrawMtx(drw), slot,
+        vita::queueMatrix(*dusk::interp::presented(*j3dSys.getShapePacket()->getBaseMtxPtr()), *dusk::interp::presented(j3dSys.getModelDrawMtx(drw)), slot,
                           (sCurrentScaleFlag[drw] == 1 ? vita::MatrixUniform : 0) |
                               (sTexMtxLoadType == 0x2000 ? vita::MatrixToTexture : 0))) {
         return;

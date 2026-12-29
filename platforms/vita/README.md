@@ -2,6 +2,8 @@
 
 A port of Dusklight (upstream state: `cc279a3`) to the PS Vita with a GX renderer of its own on top of
 [vitaGL2](https://github.com/nas-t/vitaGL2). It renders in 960x544 and reaches 25 to 30 pictures per second in most places.
+Where the Vita is fast enough, mostly in small rooms and caves, it shows 60: the game still calculates 30 steps per second,
+and Dusklight's own interpolation adds a picture between them.
 
 No game data is included. The game needs a disc image of your own.
 
@@ -14,7 +16,7 @@ No game data is included. The game needs a disc image of your own.
 | `vsc.bin` | The shaders seen so far, translated with [vita-shaderc](https://github.com/nas-t/vita-shaderc) |
 | `hot.txt` | Functions that are laid out next to each other in the program |
 | `patches/aurora.patch` | Changes to the submodule `extern/aurora`, has to be applied before building |
-| `patches/vitaGL2.patch` | How the copy of vitaGL2 used here differs from its commit `517c67f` (timing, log, render targets) |
+| `patches/vitaGL2.patch` | How the copy of vitaGL2 used here differs from its commit `c93c1ad` (timing, log, render targets) |
 
 Changes to the game itself are inside `#ifdef __vita__`.
 
@@ -36,5 +38,5 @@ The steps built without errors on a fresh clone (2026-12-28, with dependencies t
 ## Running
 
 Settings are read from `ux0:data/dusklight/args.txt`, one per line, for example `iso=...` with the path of the disc image or
-`log=1`. The log is `ux0:data/dusklight/log.txt`. A shader that is missing in `vsc.bin` is compiled on the Vita, for which
+`log=1`. `fps=30` never shows more than 30 pictures per second, `fps=60` always tries. The log is `ux0:data/dusklight/log.txt`. A shader that is missing in `vsc.bin` is compiled on the Vita, for which
 `libshacccg.suprx` has to be installed. It is not included either.

@@ -16,6 +16,7 @@ void log(const char* format, ...) __attribute__((format(printf, 1, 2)));
 
 // platform.cpp
 struct Options {
+    int fps = 0;  // 30, 60 (pictures between the steps of the game) or 0: 60 where the Vita is fast enough
     int counts = 0;  // Seconds until counts.gcfn gets written, see pgo.cpp
     int record = 0;  // Seconds of sound to write to sound.raw, for tests
     int width = 960;   // Size of the EFB on the Vita. The game takes the shape of the picture from it.
@@ -34,8 +35,9 @@ void initSystem();       // Clocks, touch, power
 uint64_t micros();
 
 // Time spent in parts of a frame, written to the log every few seconds
-enum class Part { Game, FifoWait, Gx, Geometry, Draw, Textures, Shaders, Swap, End, EndCaches, EndPeek, EndBlit, Count };
+enum class Part { Game, FifoWait, Gx, Geometry, Draw, Textures, Shaders, Swap, End, EndCaches, EndPeek, EndBlit, Steps, Count };
 void addTime(Part part, uint64_t us);
+uint32_t totalTime(Part part);  // In us since the start, only differences mean something
 void dumpCounts();
 struct Timed {
     Part part;

@@ -108,6 +108,7 @@ void readArguments() {
         else if (name == "vsc") vita::options.vsc = number;
         else if (name == "trace") vita::options.trace = number, vita::detailTimes = number != 0;
         else if (name == "jobs") vita::jobs::enabled = number & 1, skipDiscarded = number & 2, vita::jobs::disabled = number >> 2;
+        else if (name == "fps") vita::options.fps = number;
         else if (name == "log") vita::logLevel(number);
         else if (name == "iso") isoPath = value;
         else if (name == "develop") mDoMain::developmentMode = number, dusk::OSReportReallyForceEnable = number != 0;
@@ -138,13 +139,83 @@ void defaults() {
     s.audio.outputMode.setValue(dusk::AudioOutputMode::StereoSpeakers);
 }
 
-// The game always runs with 30 steps per second. When drawing takes longer, there are two steps before the next picture.
+void showBetween(bool on) {
+    dusk::getSettings().game.enableFrameInterpolation.setValue(on ? dusk::FrameInterpMode::Unlimited : dusk::FrameInterpMode::Off);
+}
+
+// Shows 60 pictures per second where the Vita keeps up with it, and 30 everywhere else: an even 30 looks better than
+// something between. Each second it looks at what the last one took.
+class FrameRate {
+public:
+    void frame(int steps, bool interpolating) {
+        frames++;
+        this->steps += steps;
+        const uint64_t now = vita::micros();
+        const uint64_t passed = now - start;
+        if (passed < 1000000) {
+            return;
+        }
+        const char* stage = dComIfGp_getStartStageName();
+        if (strncmp(stage, lastStage, sizeof(lastStage) - 1) != 0) {
+            strncpy(lastStage, stage, sizeof(lastStage) - 1);
+            pause = 8;
+            waits = good = 0;
+        }
+        const float game = used(vita::Part::Game, 0), step = used(vita::Part::Steps, 1), gx = used(vita::Part::Gx, 2);
+        const float fps = frames * 1e6f / passed;
+        if (frames != 0 && this->steps != 0 && passed < 1500000) {
+            const float perStep = step / this->steps, perDraw = (game - step) / frames, perPicture = gx / frames;
+            if (interpolating) {
+                bad = fps < 54.0f ? bad + 1 : 0;
+                if (fps < 48.0f || bad == 3) {
+                    change(false, fps, perStep, perDraw, perPicture);
+                    waits = pause;
+                    pause = std::min(pause * 2, 64);
+                } else if (bad == 0 && ++good > 30) {
+                    pause = 8;
+                }
+            } else if (waits > 0) {
+                waits--;
+            } else {
+                // Moving everything on a little takes the game thread about a third longer than drawing alone
+                good = fps > 29.0f && perPicture > 2.0f && perStep + perDraw * 2.7f < 30.0f && perPicture < 15.8f ? good + 1 : 0;
+                if (good == 2) {
+                    change(true, fps, perStep, perDraw, perPicture);
+                }
+            }
+        }
+        start = now;
+        frames = this->steps = 0;
+    }
+
+private:
+    float used(vita::Part part, int i) {
+        const uint32_t now = vita::totalTime(part), difference = now - before[i];
+        before[i] = now;
+        return difference / 1000.0f;
+    }
+
+    void change(bool on, float fps, float step, float draw, float gx) {
+        vita::log("%d pictures per second from now on, before %.1f: step %.1f ms, draw %.1f, gx %.1f", on ? 60 : 30, fps, step, draw, gx);
+        showBetween(on);
+        good = bad = 0;
+    }
+
+    uint64_t start = 0;
+    uint32_t before[3] = {};
+    int frames = 0, steps = 0, good = 0, bad = 0, waits = 0, pause = 8;
+    char lastStage[9] = {};
+};
+
+// The game always runs with 30 steps per second. With pictures in between (fps=60) it is shown one step late. When drawing takes longer, there are two steps before the next picture.
 void mainLoop() {
+    showBetween(vita::options.fps > 30);
+    FrameRate rate;
     dusk::game_clock::initialize();
     while (dusk::IsRunning) {
         aurora_update();
         const auto* timing = &dusk::game_clock::advance();
-        while (timing->numSimTicks == 0) {
+        while (timing->numSimTicks == 0 && !timing->interpolating) {
             sceKernelDelayThread(500);
             timing = &dusk::game_clock::advance();
         }
@@ -154,26 +225,34 @@ void mainLoop() {
         mDoGph_gInf_c::updateRenderSize();
         {
             vita::Timed time(vita::Part::Game);
+            vita::betweenSteps = timing->numSimTicks == 0;
             dusk::interp::begin_frame(0.0f);
             for (int i = 0; i < timing->numSimTicks; i++) {
                 if (dMw_isCapturePending()) {  // It has to be painted before the next step
                     break;
                 }
-                vita::moreSteps = skipDiscarded && i + 1 < timing->numSimTicks;
+                vita::moreSteps = skipDiscarded && !timing->interpolating && i + 1 < timing->numSimTicks;
+                if (timing->interpolating) {
+                    dusk::interp::begin_sim_tick();
+                }
                 dusk::game_clock::begin_sim_tick();
                 mDoCPd_c::read();
                 dusk::gyro::read(dusk::game_clock::kSimPeriod);
                 dusk::processGameCombos();
+                vita::Timed step(vita::Part::Steps);
                 fapGm_Execute();
                 mDoAud_Execute();
                 dusk::game_clock::commit_sim_tick();
             }
-            dusk::interp::begin_presentation(1.0f);
+            dusk::interp::begin_presentation(timing->interpolating ? dusk::game_clock::sample_interpolation_step() : 1.0f);
             fpcM_DrawIterater((fpcM_DrawIteraterFunc)fpcM_Draw);
             cAPIGph_Painter();
             dusk::interp::end_presentation();
         }
         aurora_end_frame();
+        if (vita::options.fps == 0) {
+            rate.frame(timing->numSimTicks, timing->interpolating);
+        }
         if (vita::options.counts && vita::micros() > vita::options.counts * 1000000ull) {
             vita::options.counts = 0;
             vita::dumpCounts();

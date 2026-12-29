@@ -34,6 +34,23 @@ constexpr int kMaxSimTicksPerFrame = 2;
 constexpr int kMaxSimTicksPerFrame = static_cast<int>(aurora::time::kMaximumTimeScale) * 4;
 #endif
 
+#ifdef __vita__
+// Pictures between the steps are shown evenly, one for each 60th of a second, but the time at which the game thread gets to
+// them varies by some ms. So they show the moment that is due, and that follows the clock slowly.
+game_clock::time_point even_time(game_clock::time_point now, bool interpolating) {
+    static game_clock::time_point shown{};
+    constexpr auto picture = std::chrono::duration_cast<game_clock::duration>(std::chrono::microseconds(16683));
+    shown += picture;
+    const auto late = now - shown;
+    if (!interpolating || late > picture * 3 / 4 || late < -picture * 3 / 4) {
+        shown = now;
+    } else {
+        shown += late / 16;
+    }
+    return shown;
+}
+#endif
+
 float ui_dt() {
     if (s_simTickActive) {
         return kSimPeriod;
@@ -76,7 +93,12 @@ float get_sim_rate() {
 
 const FrameTiming& advance() {
     const auto nativeNow = native_clock::now();
+#ifdef __vita__
+    const auto gameNow = even_time(
+        game_clock::now(), getSettings().game.enableFrameInterpolation.getValue() != FrameInterpMode::Off);
+#else
     const auto gameNow = game_clock::now();
+#endif
     const auto nativeFrameGap = nativeNow - s_previousNativeSample;
     const auto gameFrameGap = gameNow - s_latestGameSample;
     s_previousNativeSample = nativeNow;
@@ -167,8 +189,13 @@ bool is_presentation_frame() {
 }
 
 float sample_interpolation_step() {
+#ifdef __vita__
+    const auto now = s_latestGameSample;
+#else
+    const auto now = game_clock::now();
+#endif
     const float step =
-        std::chrono::duration<float>(game_clock::now() - s_currentSnapshotTime).count() /
+        std::chrono::duration<float>(now - s_currentSnapshotTime).count() /
         kSimPeriod;
     return std::clamp(step, 0.0f, 1.0f);
 }

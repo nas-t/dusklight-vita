@@ -9,6 +9,13 @@
 
 #include "mtx.h"
 
+#ifdef __vita__
+#include "helpers/vita_jobs.h"
+
+#include <arm_neon.h>
+#include <cstring>
+#endif
+
 #include <absl/container/flat_hash_map.h>
 #include <algorithm>
 #include <vector>
@@ -23,6 +30,137 @@ void clear_weather_samples();
 }  // namespace dusk::interp
 
 namespace {
+
+#ifdef __vita__
+// One table for the matrices of the last two steps and those in between, instead of three that get built anew each time.
+// What lies in between is calculated when somebody asks for it.
+class Matrices {
+public:
+    void begin() {
+        m_step++;
+        if (m_used * 2 > m_capacity) {
+            rebuild();
+        }
+    }
+
+    void record(uintptr_t key, const Mtx& value) {
+        if (m_used + 1 >= m_capacity - m_capacity / 4) {
+            rebuild();
+        }
+        const uint32_t i = find(key);
+        Entry& e = m_entries[i];
+        if (m_keys[i] != key) {
+            m_keys[i] = key;
+            m_used++;
+            e.tick = e.previousTick = 0;
+            e.now = 0;
+        }
+        if (e.tick != m_step) {
+            e.previousTick = e.tick;
+            e.tick = m_step;
+            e.now ^= 1;
+        }
+        copy(e.values[e.now], value);
+        e.presentation = 0;
+    }
+
+    const Mtx* present(uintptr_t key, float step) {
+        if (m_capacity == 0) {
+            return nullptr;
+        }
+        const uint32_t i = find(key);
+        Entry& e = m_entries[i];
+        if (m_keys[i] != key || e.tick != m_step || e.previousTick + 1 != m_step || e.previousTick == 0) {
+            return nullptr;
+        }
+        if (e.presentation != m_presentation) {
+            e.presentation = m_presentation;
+            const float* a = e.values[e.now ^ 1][0];
+            const float* b = e.values[e.now][0];
+            for (int row = 0; row < 12; row += 4) {
+                const float32x4_t from = vld1q_f32(a + row);
+                vst1q_f32(e.between[0] + row, vmlaq_n_f32(from, vsubq_f32(vld1q_f32(b + row), from), step));
+            }
+        }
+        return &e.between;
+    }
+
+    void next_presentation() { m_presentation++; }
+
+    void forget(uintptr_t key) {
+        if (m_capacity != 0) {
+            const uint32_t i = find(key);
+            if (m_keys[i] == key) {
+                m_entries[i].tick = m_entries[i].previousTick = 0;
+            }
+        }
+    }
+
+    void clear() { m_step += 2; }  // Then all are too old
+    uint32_t used() const { return m_used; }
+
+private:
+    struct Entry {
+        Mtx values[2];
+        Mtx between;
+        uint32_t tick, previousTick, presentation, now;
+    };
+
+    static void copy(Mtx& to, const Mtx& from) {
+        for (int row = 0; row < 3; row++) {
+            vst1q_f32(to[row], vld1q_f32(from[row]));
+        }
+    }
+
+    uint32_t find(uintptr_t key) const {
+        uint32_t i = (static_cast<uint32_t>(key) * 2654435761u) >> m_shift;
+        while (m_keys[i] != 0 && m_keys[i] != key) {
+            i = (i + 1) & (m_capacity - 1);
+        }
+        return i;
+    }
+
+    void rebuild() {
+        vita::finishMatrices();  // They may read some
+        uint32_t alive = 0;
+        for (uint32_t i = 0; i < m_capacity; i++) {
+            alive += m_keys[i] != 0 && m_entries[i].tick + 1 >= m_step;
+        }
+        const std::vector<uintptr_t> keys = std::move(m_keys);
+        const std::vector<Entry> entries = std::move(m_entries);
+        const uint32_t before = m_capacity;
+        m_capacity = 2048;
+        m_shift = 32 - 11;
+        while (m_capacity < alive * 4) {
+            m_capacity *= 2;
+            m_shift--;
+        }
+        m_keys.assign(m_capacity, 0);
+        m_entries.assign(m_capacity, Entry{});
+        m_used = 0;
+        for (uint32_t i = 0; i < before; i++) {
+            if (keys[i] != 0 && entries[i].tick + 1 >= m_step) {
+                const uint32_t to = find(keys[i]);
+                m_keys[to] = keys[i];
+                m_entries[to] = entries[i];
+                m_used++;
+            }
+        }
+    }
+
+    std::vector<uintptr_t> m_keys;
+    std::vector<Entry> m_entries;
+    uint32_t m_capacity = 0, m_shift = 0, m_used = 0, m_step = 2, m_presentation = 1;
+};
+
+Matrices s_matrices;
+
+struct Pending {
+    const Mtx* matrices;
+    uint32_t count;
+};
+std::vector<Pending> s_pending;  // A job still calculates them
+#endif
 
 struct Recording {
     absl::flat_hash_map<uintptr_t, Mtx> matrix_values;
@@ -49,6 +187,10 @@ const Mtx* resolve_replacement(const Mtx* source, Mtx* scratch) {
         return source;
     }
 
+#ifdef __vita__
+    const Mtx* const between = s_matrices.present(reinterpret_cast<uintptr_t>(source), s_step);
+    return between != nullptr ? between : source;
+#endif
     auto it = g_replacements.find(reinterpret_cast<uintptr_t>(source));
     if (it == g_replacements.end()) {
         return source;
@@ -67,6 +209,12 @@ void clear_replacements() {
 }
 
 void interpolate_replacements() {
+#ifdef __vita__
+    vita::finishMatrices();
+    s_matrices.next_presentation();
+    s_replacementsActive = dusk::interp::is_enabled() && !s_recording && !s_syncPresentation;
+    return;
+#endif
     clear_replacements();
     s_replacementsActive = dusk::interp::is_enabled() && !s_recording && !s_syncPresentation &&
                            has_recording_data(s_currentRecording);
@@ -108,6 +256,10 @@ void clear_interpolation_history() {
     s_syncPresentation = false;
     s_previousRecording = {};
     s_currentRecording = {};
+#ifdef __vita__
+    s_matrices.clear();
+    s_pending.clear();
+#endif
     clear_replacements();
     clear_callbacks();
     dusk::interp::camera_invalidate_snapshots();
@@ -171,6 +323,10 @@ void begin_record() {
     s_syncPresentation = false;
     s_previousRecording = std::move(s_currentRecording);
     s_currentRecording = {};
+#ifdef __vita__
+    s_matrices.begin();
+    s_pending.clear();
+#endif
     s_recording = true;
     s_replacementsActive = false;
     clear_replacements();
@@ -178,6 +334,17 @@ void begin_record() {
 }
 
 void end_record() {
+#ifdef __vita__
+    if (s_recording && !s_pending.empty()) {
+        vita::jobs::wait(vita::jobs::Envelopes);
+        for (const Pending& p : s_pending) {
+            for (uint32_t i = 0; i < p.count; i++) {
+                s_matrices.record(reinterpret_cast<uintptr_t>(&p.matrices[i]), p.matrices[i]);
+            }
+        }
+        s_pending.clear();
+    }
+#endif
     s_recording = false;
 }
 
@@ -204,6 +371,10 @@ void record_final_mtx(Mtx m, const void* key) {
         return;
     }
 
+#ifdef __vita__
+    s_matrices.record(reinterpret_cast<uintptr_t>(key), *reinterpret_cast<const Mtx*>(m));
+    return;
+#endif
     auto& it = s_currentRecording.matrix_values[reinterpret_cast<uintptr_t>(key)];
     MTXCopy(m, it);
 }
@@ -212,8 +383,27 @@ void record_final_mtx(Mtx m) {
     record_final_mtx(m, m);
 }
 
+#ifdef __vita__
+void record_later(const Mtx* matrices, uint32_t count) {
+    if (s_recording && count != 0) {
+        s_pending.push_back({matrices, count});
+    }
+}
+
+const Mtx* presented(const void* key) {
+    return resolve_replacement(static_cast<const Mtx*>(key), nullptr);
+}
+#endif
+
 void forget_mtx(const void* key) {
     const auto address = reinterpret_cast<uintptr_t>(key);
+#ifdef __vita__
+    std::erase_if(s_pending, [=](const Pending& p) {
+        return address >= reinterpret_cast<uintptr_t>(p.matrices) && address < reinterpret_cast<uintptr_t>(p.matrices + p.count);
+    });
+    s_matrices.forget(address);
+    return;
+#endif
     s_previousRecording.matrix_values.erase(address);
     s_currentRecording.matrix_values.erase(address);
     g_replacements.erase(address);
@@ -224,6 +414,13 @@ bool lookup_replacement(const void* key, Mtx out) {
         return false;
     }
 
+#ifdef __vita__
+    if (const Mtx* const between = s_matrices.present(reinterpret_cast<uintptr_t>(key), s_step)) {
+        MTXCopy(*between, out);
+        return true;
+    }
+    return false;
+#endif
     auto it = g_replacements.find(reinterpret_cast<uintptr_t>(key));
     if (it == g_replacements.end()) {
         return false;

@@ -35,6 +35,7 @@
 bool dMw_isCapturePending();
 
 namespace vita {
+bool betweenSteps = false;
 bool moreSteps = false;      // Another step of the game follows before the next picture
 bool drawDiscarded = false;  // So what is drawn now is never seen
 }

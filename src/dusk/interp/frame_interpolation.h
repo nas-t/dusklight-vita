@@ -26,6 +26,10 @@ void record_final_mtx(Mtx m, const void* key);
 void record_final_mtx(Mtx m);
 
 void forget_mtx(const void* key);
+#ifdef __vita__
+void record_later(const Mtx* matrices, uint32_t count);  // At the end of the step, when the jobs have finished them
+const Mtx* presented(const void* key);  // The matrix to draw with: key itself, or one that stays until the next picture
+#endif
 
 bool lookup_replacement(const void* key, Mtx out);
 bool lookup_concat_replacement(const void* lhs, const void* rhs, Mtx out);

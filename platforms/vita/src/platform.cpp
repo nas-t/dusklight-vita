@@ -26,6 +26,9 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <malloc.h>
+#include <psp2/kernel/dmac.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/audioout.h>
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
@@ -61,7 +64,7 @@ Options options;
 uint64_t micros() { return sceKernelGetProcessTimeWide(); }
 
 namespace {
-std::atomic<uint32_t> times[static_cast<int>(Part::Count)];
+std::atomic<uint32_t> times[static_cast<int>(Part::Count)], totals[static_cast<int>(Part::Count)];
 uint64_t reportStart;
 uint32_t reportFrames, longestFrame;
 std::atomic<uint32_t> soundLongest, soundTotal, soundCount, soundLate;
@@ -75,7 +78,7 @@ void report() {
     if (now - reportStart < 5000000) {
         return;
     }
-    static const char* names[] = {"game", "wait", "gx", "geometry", "draw", "textures", "shaders", "swap", "end", "caches", "peek", "blit"};
+    static const char* names[] = {"game", "wait", "gx", "geometry", "draw", "textures", "shaders", "swap", "end", "caches", "peek", "blit", "steps"};
     char line[600];
     int n = snprintf(line, sizeof(line), "%.1f fps, longest %u ms |", reportFrames * 1e6 / double(now - reportStart), longestFrame / 1000);
     for (int i = 0; i < static_cast<int>(Part::Count); i++) {
@@ -151,7 +154,12 @@ void endFrameOnGl() {
 }
 }  // namespace
 
-void addTime(Part part, uint64_t us) { times[static_cast<int>(part)].fetch_add(static_cast<uint32_t>(us), std::memory_order_relaxed); }
+void addTime(Part part, uint64_t us) {
+    times[static_cast<int>(part)].fetch_add(static_cast<uint32_t>(us), std::memory_order_relaxed);
+    totals[static_cast<int>(part)].fetch_add(static_cast<uint32_t>(us), std::memory_order_relaxed);
+}
+
+uint32_t totalTime(Part part) { return totals[static_cast<int>(part)].load(std::memory_order_relaxed); }
 
 void initSystem() {
     scePowerSetArmClockFrequency(options.clock);
@@ -293,26 +301,36 @@ std::vector<Input> inputs;
 struct Shot {
     uint32_t at;
     char name[32];
+    int count = 1;
 };
-std::vector<Shot> shots;  // "S ms name": what is on the screen then goes to shots/name.raw
+std::vector<Shot> shots;  // "S ms name": what is on the screen then goes to shots/name.raw. "S ms name*8": eight in a row
 
 int shotThread(SceSize, void*) {
-    std::vector<uint8_t> copy(960 * 544 * 4);
+    constexpr uint32_t copySize = 960 * 544 * 4;  // The lines have no gaps
+    int most = 1;
+    for (const auto& shot : shots) most = std::max(most, shot.count);
+    uint8_t* const copies = static_cast<uint8_t*>(memalign(64, copySize * most));
+    if (!copies) return sceKernelExitDeleteThread(0);
     for (const auto& shot : shots) {
         const int64_t wait = shot.at * 1000ll - static_cast<int64_t>(vita::micros());
         if (wait > 0) sceKernelDelayThread(wait);
         SceDisplayFrameBuf buffer{};
         buffer.size = sizeof(buffer);
         if (sceDisplayGetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME) < 0 || !buffer.base) continue;
-        const void* const before = buffer.base;  // One that has just come stays long enough to be copied
-        for (int i = 0; i < 1000 && buffer.base == before; i++) {
-            sceKernelDelayThread(1000);
-            sceDisplayGetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
+        std::string times;
+        for (int n = 0; n < shot.count; n++) {
+            const void* const before = buffer.base;  // One that has just come stays long enough to be copied
+            for (int i = 0; i < 1000 && buffer.base == before; i++) {
+                sceKernelDelayThread(500);
+                sceDisplayGetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
+            }
+            times += " " + std::to_string(sceDisplayGetVcount());
+            sceDmacMemcpy(copies + n * copySize, buffer.base, copySize);
         }
-        for (uint32_t y = 0; y < 544; y++) memcpy(&copy[y * 960 * 4], static_cast<uint8_t*>(buffer.base) + y * buffer.pitch * 4, 960 * 4);
+        if (shot.count > 1) vita::log("pictures %s at the display's refreshes%s", shot.name, times.c_str());
         const std::string path = std::string(DATA_DIR "/shots/") + shot.name + ".raw";
         const SceUID file = sceIoOpen((path + ".part").c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
-        sceIoWrite(file, copy.data(), copy.size());
+        sceIoWrite(file, copies, copySize * shot.count);
         sceIoClose(file);
         sceIoRename((path + ".part").c_str(), path.c_str());
     }
@@ -329,7 +347,7 @@ void readInputs() {
     for (size_t at = 0; at < text.size(); at = text.find('\n', at) == std::string::npos ? text.size() : text.find('\n', at) + 1) {
         Input i{};
         Shot shot{};
-        if (sscanf(text.c_str() + at, "S %u %31s", &shot.at, shot.name) == 2) {
+        if (sscanf(text.c_str() + at, "S %u %31[^*\n]*%d", &shot.at, shot.name, &shot.count) >= 2) {
             shots.push_back(shot);
             continue;
         }

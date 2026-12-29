@@ -1,6 +1,7 @@
 #ifndef D_MENU_D_MENU_OPTION_H
 #define D_MENU_D_MENU_OPTION_H
 
+#include "helpers/vita_settings.h"
 #include "d/d_drawlist.h"
 
 class CPaneMgr;
@@ -99,6 +100,11 @@ public:
     void presentLayoutAnims();
     void presentAnims();
 #endif
+#ifdef __vita__
+    void showVitaPage(bool);
+    void setVitaStrings();
+    void vita_move();
+#endif
     void paneResize(u64);
     void initialize();
     void yesnoMenuMoveAnmInitSet(int, int);
@@ -113,6 +119,13 @@ public:
 
     virtual void draw() { _draw(); }
     virtual ~dMenu_Option_c();
+
+#ifdef __vita__
+    bool mVitaPage;    // The second page, behind the button Z
+    u8 mVitaRow;
+    u8 mVitaValue[4];  // Effects, frame rate, bloom, shadows
+    vita::Settings mVitaBefore;
+#endif
 
     u8 getQuitStatus() { return mQuitStatus; }
     bool isUseFlag(u8 i_flag) {

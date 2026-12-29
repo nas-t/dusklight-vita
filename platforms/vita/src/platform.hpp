@@ -18,6 +18,9 @@ void log(const char* format, ...) __attribute__((format(printf, 1, 2)));
 struct Options {
     int effects = 1;  // 1: better effects where there is time left, instead of 60 pictures, 2: always, 0: never, see Effect
     int fps = 0;  // 30, 60 (pictures between the steps of the game) or 0: 60 where the Vita is fast enough
+    int bloom = 1;  // 0 off, 1 as on the GameCube, 2 soft and four times as slow
+    int shadows = 0;  // 0: fine ones belong to the effects, 1: never, 2: always
+    int language = -1;  // In the order of OSGetLanguage, -1: the one of the Vita
     int counts = 0;  // Seconds until counts.gcfn gets written, see pgo.cpp
     int record = 0;  // Seconds of sound to write to sound.raw, for tests
     int width = 960;   // Size of the EFB on the Vita. The game takes the shape of the picture from it.

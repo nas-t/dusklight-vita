@@ -9,6 +9,7 @@
 #include <types.h>
 
 #include "helpers/string.hpp"
+#include "helpers/vita_buttons.h"
 
 J2DMaterialFactory::J2DMaterialFactory(J2DMaterialBlock const& param_0) {
     mMaterialNum = param_0.field_0x8;
@@ -83,6 +84,13 @@ J2DMaterial* J2DMaterialFactory::create(J2DMaterial* param_0, int index, u32 par
     param_0->mMaterialAlphaCalc = getMaterialAlphaCalc(index);
 
     JUTResReference aJStack_12c;
+#ifdef __vita__
+    bool letters = false;  // The timer uses the round button for its dots
+    for (u16 i = 0; !letters && param_3->getResReference(i) != NULL; i++) {
+        const char* name = param_3->getName(i);
+        letters = strstr(name, "zelda_button") != NULL && strcmp(name, "tt_zelda_button_ab_maru.bti") != 0;
+    }
+#endif
     for (u8 i = 0; i < local_374; i++) {
         u16 texNo = newTexNo(index, i);
         char* local_37c = param_3->getResReference(texNo);
@@ -97,6 +105,13 @@ J2DMaterial* J2DMaterialFactory::create(J2DMaterial* param_0, int index, u32 par
                 SAFE_STRCPY(acStack_230, param_3->getName(texNo));
                 local_380 = J2DScreen::getDataManage()->get(acStack_230);
             }
+#ifdef __vita__
+            if (letters) {
+                if (const ResTIMG* button = vita::buttons::find(param_3->getName(texNo))) {
+                    local_380 = (void*)button;
+                }
+            }
+#endif
         }
         param_0->getTevBlock()->insertTexture(i, (ResTIMG*)local_380);
         param_0->getTevBlock()->setTexNo(i, texNo);

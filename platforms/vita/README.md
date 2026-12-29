@@ -2,8 +2,7 @@
 
 A port of Dusklight (upstream state: `cc279a3`) to the PS Vita with a GX renderer of its own on top of
 [vitaGL2](https://github.com/nas-t/vitaGL2). It renders in 960x544 and reaches 25 to 30 pictures per second in most places.
-Where the GPU has time left, it adds ambient occlusion and finer shadows. With `effects=0` it instead shows 60 pictures per
-second where the Vita is fast enough, mostly in small rooms and caves: the game still calculates 30 steps per second, and
+Where the GPU has time left, it adds ambient occlusion and finer shadows. On request it instead shows 60 pictures per second where the Vita is fast enough, mostly in small rooms and caves: the game still calculates 30 steps per second, and
 Dusklight's own interpolation adds a picture between them.
 
 No game data is included. The game needs a disc image of your own.
@@ -12,7 +11,7 @@ No game data is included. The game needs a disc image of your own.
 
 | Path | Content |
 | --- | --- |
-| `src/` | Renderer, threads, input, sound, disc access, log |
+| `src/` | Renderer, threads, input, sound, disc access, log, button symbols |
 | `build.py`, `package.py`, `sources.py` | Build without CMake, packs the VPK |
 | `vsc.bin` | The shaders seen so far, translated with [vita-shaderc](https://github.com/nas-t/vita-shaderc) |
 | `hot.txt` | Functions that are laid out next to each other in the program |
@@ -36,12 +35,28 @@ Changes to the game itself are inside `#ifdef __vita__`.
 
 The steps built without errors on a fresh clone (2026-12-28, with dependencies that were already there).
 
-## Running
+## Settings
 
-Settings are read from `ux0:data/dusklight/args.txt`, one per line, for example `iso=...` with the path of the disc image or
-`log=1`. `fps=30` never shows more than 30 pictures per second, `fps=60` always tries. `effects=1`
+The options of the game have a second page "PS Vita", behind SELECT:
+
+| Setting | Values |
+| --- | --- |
+| Extra Effects | Off, Auto (default: where the GPU has enough time left), On |
+| Frame Rate | 30 fps (default), 60 fps (always tries), Auto (60 where the Vita is fast enough, only without extra effects) |
+| Bloom | Off, Classic (default, as on the GameCube), Soft (looks better, takes about four times as long) |
+| Shadows | Auto (default: fine together with the extra effects), Normal, Fine |
+
+They apply at once and are kept in `ux0:data/dusklight/settings.txt` after the question at the end is answered with yes.
+
+The game shows the buttons of the Vita in place of those of the GameCube. `make_buttons.py` draws them into `src/buttons.bin`.
+
+With a European disc the game takes the language of the Vita: English, German, French, Spanish or Italian, otherwise English. The
+American and the Japanese disc contain only one language. `language=0` to `4` in `args.txt` (in this order) chooses another one.
+
+For tests there is also `ux0:data/dusklight/args.txt`, which comes before the page. It has one setting per line, for example
+`iso=...` with the path of the disc image or `log=1`. `bloom` is 0 to 2, `shadows` 0 (auto) to 2 (fine). `fps=30` never shows more than 30 pictures per second, `fps=60` always tries. `effects=1`
 (default) shows ambient occlusion and finer shadows where the GPU has enough time left, `effects=2` always. `effects=0` never
-does, and goes up to 60 pictures per second instead. The log is `ux0:data/dusklight/log.txt`. A shader that is missing in `vsc.bin` is compiled on the Vita, for which
+does, and `fps=0` then goes up to 60 pictures per second where possible. The log is `ux0:data/dusklight/log.txt`. A shader that is missing in `vsc.bin` is compiled on the Vita, for which
 `libshacccg.suprx` has to be installed. It is not included either.
 
 ## Saved games

@@ -99,6 +99,10 @@ static u8 option_to_select(u8 proc) noexcept {
 
 dMenu_Option_c::dMenu_Option_c(JKRArchive* i_archive, STControl* i_stick) {
     mUseFlag = 0;
+#ifdef __vita__
+    mVitaPage = false;
+    mVitaRow = 0;
+#endif
     mBarScale[0] = g_drawHIO.mOptionScreen.mBarScale[0];
     mBarScale[1] = g_drawHIO.mOptionScreen.mBarScale[1];
     mpArchive = NULL;
@@ -310,6 +314,11 @@ void dMenu_Option_c::_create() {
     field_0x3bc.b = 0xff;
     field_0x3bc.a = 0xff;
     initialize();
+#ifdef __vita__
+    mVitaRow = 0;
+    mVitaBefore = vita::settings();
+    showVitaPage(false);
+#endif
     setHIO(true);
 }
 
@@ -773,12 +782,18 @@ bool dMenu_Option_c::_close() {
 
 void dMenu_Option_c::atten_init() {
     mpDrawCursor->setAlphaRate(1.0f);
-    setCursorPos(0);
+    setCursorPos(getSelectType());
     setAButtonString(0x40C);
     setBButtonString(0x3F9);
 }
 
 void dMenu_Option_c::atten_move() {
+#ifdef __vita__
+    if (mVitaPage && field_0x3f3 == 5) {
+        vita_move();
+        return;
+    }
+#endif
     bool downTrigger = mpStick->checkDownTrigger();
     bool leftTrigger = checkLeftTrigger();
     bool rightTrigger = checkRightTrigger();
@@ -1273,6 +1288,9 @@ void dMenu_Option_c::confirm_close_move() {
         if (field_0x3f7 == 1) {
             if (field_0x3f9 == 1) {
                 mQuitStatus = 3;
+#ifdef __vita__
+                vita::saveSettings();
+#endif
                 dComIfGs_setOptAttentionType(field_0x3e4);
 #if TARGET_PC || VERSION == VERSION_GCN_JPN
                 if (IF_DUSK(dusk::version::isRegionJpn() &&) field_0x3e5_JPN == 0) {
@@ -1294,6 +1312,9 @@ void dMenu_Option_c::confirm_close_move() {
             }
         } else if (field_0x3f9 == 1) {
             mQuitStatus = 3;
+#ifdef __vita__
+            vita::change(mVitaBefore);
+#endif
             if (field_0x3e9 != dComIfGs_getOptSound()) {
                 field_0x3e9 = dComIfGs_getOptSound();
                 Z2GetAudioMgr()->setOutputMode(dMo_soundMode[field_0x3e9]);
@@ -1312,6 +1333,18 @@ void dMenu_Option_c::confirm_close_move() {
 void dMenu_Option_c::tv_open1_move() {
     if (mDoGph_gInf_c::getFader()->getStatus() == 0) {
         dMw_c::dMw_fade_in();
+#ifdef __vita__
+        // There is no television to adjust: the settings of this port instead
+        showVitaPage(!mVitaPage);
+        field_0x3ef = OPTION_SELECT(PROC_ATTEN_e);
+        field_0x3f5 = OPTION_SELECT(PROC_ATTEN_e);
+        field_0x3f3 = 4;
+        setAButtonString(0x40C);
+        setBButtonString(0x3F9);
+        setZButtonString(1);
+        setCursorPos(getSelectType());
+        return;
+#endif
         field_0x330 = 0.0f;
         field_0x3f3 = 1;
         setAButtonString(0);
@@ -1389,7 +1422,12 @@ void dMenu_Option_c::calibration_close2_move() {
 
 void dMenu_Option_c::menuVisible() {
     for (int i = 0; i < 6; i++) {
-        if (i < OPTION_SELECT(DUSK_IF_ELSE(PROC_SOUND_e, PROC_CHANGE_MOVE_e))) {
+#ifdef __vita__
+        const int rows = mVitaPage ? 4 : OPTION_SELECT(PROC_SOUND_e);
+#else
+        const int rows = OPTION_SELECT(DUSK_IF_ELSE(PROC_SOUND_e, PROC_CHANGE_MOVE_e));
+#endif
+        if (i < rows) {
             menuShow(i);
         } else {
             menuHide(i);
@@ -2127,6 +2165,12 @@ void dMenu_Option_c::setSoundMode(u32 soundMode) {
 }
 
 void dMenu_Option_c::setAttenString() {
+#ifdef __vita__
+    if (mVitaPage) {
+        setVitaStrings();
+        return;
+    }
+#endif
     u16 stringId1;
     u16 stringId2;
 
@@ -2297,6 +2341,11 @@ void dMenu_Option_c::setSelectColor(u8 param_0, bool param_1) {
 }
 
 u8 dMenu_Option_c::getSelectType() {
+#ifdef __vita__
+    if (mVitaPage) {
+        return mVitaRow;
+    }
+#endif
     if (field_0x3ef < OPTION_SELECT(PROC_CHANGE_MOVE_e)) {
         return field_0x3ef;
     }
@@ -2720,7 +2769,11 @@ static s32 OptYnSelEndFrameTbl[2] = {1236, 1251};
 void dMenu_Option_c::presentAnims() {
     if (field_0x3da != 0.0f) {
         dusk::vdt::advance_toward_frame(field_0x3da, 0.0f, 1.0f);
+#ifdef __vita__
+        const u8 index = mVitaPage ? mVitaRow : field_0x3f5;
+#else
         const u8 index = field_0x3f5;
+#endif
         if (field_0x3da == 0.0f) {
             switch (OPTION_PROC(field_0x3f5)) {
             case PROC_ATTEN_e:
@@ -2973,3 +3026,116 @@ u8 dMenu_Option_c::yesnoWakuAlpahAnm(u8 i_idx) {
     }
     return ret;
 }
+
+#ifdef __vita__
+static const int VITA_FPS[3] = {30, 60, 0};
+
+struct VitaTexts {
+    const char* label[4];
+    const char* value[4][3];
+};
+// In the order of OSGetLanguage, in the code page of the game's fonts
+static const VitaTexts VITA_TEXTS[5] = {
+    {{"Extra Effects", "Frame Rate", "Bloom", "Shadows"},
+     {{"Off", "Auto", "On"}, {"30 fps", "60 fps", "Auto"}, {"Off", "Classic", "Soft"}, {"Auto", "Normal", "Fine"}}},
+    {{"Zusatzeffekte", "Bildrate", "Leuchteffekt", "Schatten"},
+     {{"Aus", "Auto", "An"}, {"30 fps", "60 fps", "Auto"}, {"Aus", "Klassisch", "Weich"}, {"Auto", "Normal", "Fein"}}},
+    {{"Effets en plus", "Images/s", "Halo lumineux", "Ombres"},
+     {{"Non", "Auto", "Oui"}, {"30 fps", "60 fps", "Auto"}, {"Non", "Classique", "Doux"}, {"Auto", "Normales", "Fines"}}},
+    {{"Efectos extra", "Im\xE1genes/s", "Resplandor", "Sombras"},
+     {{"No", "Auto", "S\xED"}, {"30 fps", "60 fps", "Auto"}, {"No", "Cl\xE1sico", "Suave"}, {"Auto", "Normales", "Finas"}}},
+    {{"Effetti extra", "Fotogrammi/s", "Bagliore", "Ombre"},
+     {{"No", "Auto", "S\xEC"}, {"30 fps", "60 fps", "Auto"}, {"No", "Classico", "Morbido"}, {"Auto", "Normali", "Fini"}}},
+};
+
+static const VitaTexts& vitaTexts() {
+    const int language = vita::pageLanguage();
+    return VITA_TEXTS[language < 5 ? language : 0];
+}
+
+static void setText(J2DPane* pane, const char* text) {
+    strcpy(((J2DTextBox*)pane)->getStringPtr(), text);
+}
+
+// All in one of the text boxes of the original page. The first two pictures of a text are what is there, the next two
+// what comes from the left, then from the right.
+void dMenu_Option_c::setVitaStrings() {
+    static const u8 offset[6] = {0, 0, 2, 2, 1, 1};
+    for (int row = 0; row < 4; row++) {
+        for (int i = 0; i < 6; i++) {
+            setText(mpMenuText[row][i]->getPanePtr(), vitaTexts().value[row][(mVitaValue[row] + offset[i]) % 3]);
+        }
+    }
+}
+
+void dMenu_Option_c::showVitaPage(bool i_show) {
+    mVitaPage = i_show;
+    J2DTextBox* zText[2];
+    for (int i = 0; i < 2; i++) {
+        zText[i] = (J2DTextBox*)mpBackScreen->search(dusk::version::isRegionJpn() ?
+            (i == 0 ? MULTI_CHAR('wps_tex1') : MULTI_CHAR('w_p_tex1')) : (i == 0 ? MULTI_CHAR('fps_tex1') : MULTI_CHAR('f_p_tex1')));
+    }
+    if (i_show) {
+        const vita::Settings s = vita::settings();
+        mVitaValue[0] = cLib_minMaxLimit<int>(s.effects, 0, 2);
+        mVitaValue[1] = s.fps == 0 ? 2 : s.fps > 30 ? 1 : 0;
+        mVitaValue[2] = cLib_minMaxLimit<int>(s.bloom, 0, 2);
+        mVitaValue[3] = cLib_minMaxLimit<int>(s.shadows, 0, 2);
+        mVitaRow = 0;
+        setText(field_0x270[0], "PS Vita");
+        for (int i = 0; i < 2; i++) {
+            mpString->getString(0x547, zText[i], NULL, NULL, NULL, 0);
+            for (int row = 0; row < 4; row++) {
+                setText(field_0x21c[row][i], vitaTexts().label[row]);
+            }
+        }
+        setVitaStrings();
+    } else {
+        const bool jpn = dusk::version::isRegionJpn();
+        mpString->getString(0x547, field_0x270[0], NULL, NULL, NULL, 0);
+        for (int i = 0; i < 2; i++) {
+            setText(zText[i], "PS Vita");
+            mpString->getString(0x548, field_0x21c[0][i], NULL, NULL, NULL, 0);
+            mpString->getString(jpn ? 0x54B : 0x54E, field_0x21c[1][i], NULL, NULL, NULL, 0);
+            mpString->getString(jpn ? 0x54E : 0x54F, field_0x21c[2][i], NULL, NULL, NULL, 0);
+        }
+        setAttenString();
+        if (jpn) {
+            setRubyString();
+        }
+        setVibString();
+        setSoundString();
+    }
+    menuVisible();
+}
+
+void dMenu_Option_c::vita_move() {
+    const bool up = mpStick->checkUpTrigger();
+    const bool down = mpStick->checkDownTrigger();
+    const bool left = checkLeftTrigger();
+    const bool right = checkRightTrigger();
+    if (up || down) {
+        const int row = mVitaRow + (up ? -1 : 1);
+        if (row >= 0 && row < 4) {
+            mVitaRow = row;
+            setCursorPos(row);
+            Z2GetAudioMgr()->seStart(Z2SE_SY_CURSOR_OPTION, NULL, 0, 0, 1.0f, 1.0f, -1.0f, -1.0f, 0);
+        }
+    } else if (left || right) {
+        mVitaValue[mVitaRow] = (mVitaValue[mVitaRow] + (left ? 2 : 1)) % 3;
+        // 60 pictures where possible or effects where possible: both need the same time
+        if (mVitaRow == 0 && mVitaValue[0] != 0 && mVitaValue[1] == 2) {
+            mVitaValue[1] = 0;
+        } else if (mVitaRow == 1 && mVitaValue[1] == 2) {
+            mVitaValue[0] = 0;
+        }
+        vita::change({mVitaValue[0], VITA_FPS[mVitaValue[1]], mVitaValue[2], mVitaValue[3]});
+        field_0x3da = left ? -5 : 5;
+        field_0x3ef = OPTION_SELECT(PROC_CHANGE_MOVE_e);
+        field_0x3f5 = OPTION_SELECT(PROC_ATTEN_e);
+        Z2GetAudioMgr()->seStart(Z2SE_SY_OPTION_SWITCH, NULL, 0, 0, 1.0f, 1.0f, -1.0f, -1.0f, 0);
+    } else {
+        changeTVCheck();
+    }
+}
+#endif

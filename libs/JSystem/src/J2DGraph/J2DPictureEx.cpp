@@ -6,6 +6,7 @@
 #include "JSystem/JSupport/JSURandomInputStream.h"
 #include "JSystem/JUtility/JUTTexture.h"
 #include <types.h>
+#include "helpers/vita_buttons.h"
 
 void J2DPictureEx::initiate(ResTIMG const* param_0, ResTLUT const* param_1) {
     u32 texGenNum = mMaterial->getTexGenBlock()->getTexGenNum();
@@ -89,6 +90,11 @@ void J2DPictureEx::drawSelf(f32 param_0, f32 param_1, f32 (*param_2)[3][4]) {
     if (mMaterial != NULL) {
 #if TARGET_PC
         if (checkAlphaCull(this)) {
+            return;
+        }
+#endif
+#ifdef __vita__
+        if (vita::buttons::draw(this, param_2)) {
             return;
         }
 #endif

@@ -7,6 +7,8 @@
 #include "d/d_msg_out_font.h"
 #include "f_op/f_op_msg_mng.h"
 
+#include "helpers/vita_buttons.h"
+
 #if TARGET_PC
 #include "dusk/interp/user_interface.h"
 #include "dusk/version.hpp"
@@ -100,6 +102,14 @@ void COutFont_c::createPane() {
             img = (ResTIMG*)dComIfGp_getMain2DArchive()->getResource('TIMG', getBtiName(i));
         }
 
+#ifdef __vita__
+        const ResTIMG* button = vita::buttons::find(getBtiName(i));
+        if (button != NULL) {
+            mpPane[i] = JKR_NEW J2DPicture(button);
+            mpPane[i]->setBlackWhite(JUtility::TColor(0, 0, 0, 0), JUtility::TColor(255, 255, 255, 255));
+            continue;
+        }
+#endif
         mpPane[i] = JKR_NEW J2DPicture(img);
         switch (i) {
         case 0:
@@ -341,6 +351,12 @@ void COutFont_c::draw(J2DTextBox* i_textbox, f32 param_1, f32 param_2, f32 param
             if (mpPane[type] != NULL) {
                 mpPane[type]->setAlpha(mAlphaRatio * mpOfs[i]->getAlpha());
 
+#ifdef __vita__
+                if (mpPane[type]->getTexture(0) != NULL && vita::buttons::is(mpPane[type]->getTexture(0)->getTexInfo())) {
+                    mpPane[type]->draw(posX, posY, sizeX, sizeY, false, false, false);
+                    continue;
+                }
+#endif
                 switch (type) {
                 case 10:
                     mpPane[type]->setBlackWhite(JUtility::TColor(0, 0, 0, 0),

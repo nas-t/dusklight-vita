@@ -1,6 +1,7 @@
 // Start of the game and its main loop, instead of src/m_Do/m_Do_main.cpp and src/dusk/main.cpp.
 #include "platform.hpp"
 #include "helpers/vita_jobs.h"
+#include "helpers/vita_settings.h"
 
 #include "m_Do/m_Do_main.h"
 
@@ -49,6 +50,8 @@
 #include <cstring>
 #include <string>
 
+#include <psp2/apputil.h>
+#include <psp2/system_param.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
@@ -80,9 +83,11 @@ bool skipDiscarded = true;  // jobs=0 or 1 in args.txt: draw them, to compare
 bool equip = false;  // With stage=: Link has what he needs for the bosses, for tests
 std::string isoPath = DATA_DIR "/game.iso";
 
-// ux0:data/dusklight/args.txt, a setting in every line: width=720, stage=F_SP103,0,0,-1, game.bloomMode=0
-void readArguments() {
-    const SceUID file = sceIoOpen(DATA_DIR "/args.txt", SCE_O_RDONLY, 0);
+#define SETTINGS_FILE DATA_DIR "/settings.txt"  // Written by the options of the game
+
+// SETTINGS_FILE and ux0:data/dusklight/args.txt, a setting in every line: width=720, stage=F_SP103,0,0,-1, effects=0
+void readArguments(const char* path) {
+    const SceUID file = sceIoOpen(path, SCE_O_RDONLY, 0);
     if (file < 0) {
         return;
     }
@@ -112,6 +117,9 @@ void readArguments() {
         else if (name == "jobs") vita::jobs::enabled = number & 1, skipDiscarded = number & 2, vita::jobs::disabled = number >> 2;
         else if (name == "fps") vita::options.fps = number;
         else if (name == "effects") vita::options.effects = number;
+        else if (name == "bloom") vita::options.bloom = number;
+        else if (name == "shadows") vita::options.shadows = number;
+        else if (name == "language") vita::options.language = number;
         else if (name == "log") vita::logLevel(number);
         else if (name == "iso") isoPath = value;
         else if (name == "develop") mDoMain::developmentMode = number, dusk::OSReportReallyForceEnable = number != 0;
@@ -132,9 +140,7 @@ void defaults() {
     auto& s = dusk::getSettings();
     s.game.enableTextureReplacements.setValue(false);
     s.game.enableHighQualityMinimapTextures.setValue(false);
-    s.game.shadowResolutionMultiplier.setValue(1);
     s.game.enableFrameInterpolation.setValue(dusk::FrameInterpMode::Off);
-    s.game.bloomMode.setValue(dusk::BloomMode::Classic);  // As on the GameCube, and four times as fast
     s.game.enableTouchControls.setValue(false);
     s.game.enableMenuPointer.setValue(false);
     s.game.hideTvSettingsScreen.setValue(true);
@@ -230,8 +236,9 @@ void setEffects(uint32_t effects) {
     const float goal = effects & (vita::Occlusion | vita::OcclusionOnly) ? 1.0f : 0.0f;
     vita::occlusion += std::clamp(goal - vita::occlusion, -1.0f / 16, 1.0f / 16);  // Comes and goes slowly
     vita::occlusionOnly = effects & vita::OcclusionOnly;
-    game.bloomMode.setValue(effects & vita::SoftBloom ? dusk::BloomMode::Dusk : dusk::BloomMode::Classic);
-    game.shadowResolutionMultiplier.setValue(effects & vita::FineShadows ? 2 : 1);
+    const int bloom = effects & vita::SoftBloom ? 2 : vita::options.bloom, shadows = vita::options.shadows;
+    game.bloomMode.setValue(bloom == 0 ? dusk::BloomMode::Off : bloom == 1 ? dusk::BloomMode::Classic : dusk::BloomMode::Dusk);
+    game.shadowResolutionMultiplier.setValue(shadows == 2 || (shadows == 0 && effects & vita::FineShadows) ? 2 : 1);
 }
 
 // Shows the effects where the GPU has enough time left. Each second it looks at the last one.
@@ -279,21 +286,24 @@ private:
 
 // The game always runs with 30 steps per second. With pictures in between (fps=60) it is shown one step late. When drawing takes longer, there are two steps before the next picture.
 void mainLoop() {
-    showBetween(vita::options.fps > 30);
+    int fps = -1;
     FrameRate rate;
     EffectChoice choice;
     dusk::game_clock::initialize();
     while (dusk::IsRunning) {
         aurora_update();
+        const int wanted = vita::options.fps == 0 && vita::options.effects ? 30 : vita::options.fps;
+        if (fps != wanted) {
+            fps = wanted;
+            showBetween(fps > 30);
+        }
         const auto* timing = &dusk::game_clock::advance();
         while (timing->numSimTicks == 0 && !timing->interpolating) {
             sceKernelDelayThread(500);
             timing = &dusk::game_clock::advance();
         }
-        if (vita::options.effects || vita::testEffects >= 0) {
-            const uint32_t chosen = vita::options.effects ? choice.frame() : 0;
-            setEffects(vita::testEffects >= 0 ? vita::testEffects : chosen);
-        }
+        const uint32_t chosen = vita::options.effects ? choice.frame() : 0;
+        setEffects(vita::testEffects >= 0 ? vita::testEffects : chosen);
         aurora_begin_frame();
         VIWaitForRetrace();
         dusk::lastFrameAuroraStats = *aurora_get_stats();
@@ -329,7 +339,7 @@ void mainLoop() {
             dusk::interp::end_presentation();
         }
         aurora_end_frame();
-        if (vita::options.fps == 0 && !vita::options.effects) {
+        if (fps == 0) {
             rate.frame(timing->numSimTicks, timing->interpolating);
         }
         if (vita::options.counts && vita::micros() > vita::options.counts * 1000000ull) {
@@ -362,7 +372,54 @@ void runGame() {
     vita::log("the main loop starts");
     mainLoop();
 }
+// The language of the Vita in the order of OSGetLanguage, English for those the game does not have
+int systemLanguage() {
+    SceAppUtilInitParam init{};
+    SceAppUtilBootParam boot{};
+    sceAppUtilInit(&init, &boot);
+    int language = -1;
+    const int result = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &language);
+    vita::log("language of the Vita: %d, result 0x%X", language, result);
+    if (result < 0) return OS_LANGUAGE_ENGLISH;
+    switch (language) {
+    case SCE_SYSTEM_PARAM_LANG_GERMAN: return OS_LANGUAGE_GERMAN;
+    case SCE_SYSTEM_PARAM_LANG_FRENCH: return OS_LANGUAGE_FRENCH;
+    case SCE_SYSTEM_PARAM_LANG_SPANISH: return OS_LANGUAGE_SPANISH;
+    case SCE_SYSTEM_PARAM_LANG_ITALIAN: return OS_LANGUAGE_ITALIAN;
+    default: return OS_LANGUAGE_ENGLISH;
+    }
+}
 }  // namespace
+
+namespace vita {
+int pageLanguage() {
+    return options.language >= 0 ? options.language : OSGetLanguage();
+}
+
+Settings settings() {
+    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows};
+}
+
+void change(const Settings& s) {
+    options.effects = s.effects;
+    options.fps = s.fps;
+    options.bloom = s.bloom;
+    options.shadows = s.shadows;
+}
+
+void saveSettings() {
+    char text[100];
+    const Settings s = settings();
+    const int size = snprintf(text, sizeof(text), "effects=%d\nfps=%d\nbloom=%d\nshadows=%d\n", s.effects, s.fps, s.bloom, s.shadows);
+    const SceUID file = sceIoOpen(SETTINGS_FILE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (file < 0 || sceIoWrite(file, text, size) != size) {
+        log("cannot write " SETTINGS_FILE);
+    }
+    if (file >= 0) {
+        sceIoClose(file);
+    }
+}
+}  // namespace vita
 
 int main(int argc, char* argv[]) {
     sceIoMkdir("ux0:data", 0777);
@@ -375,7 +432,8 @@ int main(int argc, char* argv[]) {
     dusk::CachePath = DATA_DIR;
     defaults();
     dusk::config::load_from_user_preferences();
-    readArguments();
+    readArguments(SETTINGS_FILE);
+    readArguments(DATA_DIR "/args.txt");
     vita::initSystem();
 
     AuroraConfig config{};
@@ -397,8 +455,12 @@ int main(int argc, char* argv[]) {
     dusk::IsGameLaunched = true;
     dusk::version::init();
     vita::importSaves(dusk::version::getDiskID().gameName, dusk::version::getDiskID().company);
-    if (dusk::version::isRegionPal()) {
-        selectedLanguage = static_cast<u8>(dusk::getSettings().game.language.getValue());
+    const int vitaLanguage = systemLanguage();
+    if (dusk::version::isRegionPal()) {  // The other discs have only one language
+        const int language = vita::options.language >= 0 ? vita::options.language : vitaLanguage;
+        selectedLanguage = std::min(language, int(OS_LANGUAGE_ITALIAN));
+        dusk::getSettings().game.language.setValue(static_cast<dusk::GameLanguage>(selectedLanguage));
+        vita::log("language %d", selectedLanguage);
     }
 
     OSInit();

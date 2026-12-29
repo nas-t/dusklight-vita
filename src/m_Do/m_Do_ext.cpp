@@ -1425,6 +1425,60 @@ int mDoExt_McaMorf::create(J3DModelData* modelData, mDoExt_McaMorfCallBack1_c* c
     return 0;
 }
 
+#ifdef __vita__
+// Vita (from DuskOnVita, joints): a joint's rotation is kept as a quaternion too, for the
+// fade that may begin at the next animation, and nothing else reads it. While no fade runs it is not made:
+// the two bytes J3DTransformInfo leaves free after its rotation say so, and the fade's first step, or Midna,
+// who turns hers, makes it from the rotation. Verify makes both, and compares.
+extern "C" {
+extern int twv_fast_joints_mode; // J3DJoint.cpp
+void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+}
+namespace {
+constexpr int TwvFastJoints = 21; // platforms/vita/src/fast_actors.hpp FastJoints
+constexpr u16 TwvQuatLeft = 1;
+static_assert(offsetof(J3DTransformInfo, mRotation) == 0xC && offsetof(J3DTransformInfo, mTranslate) == 0x14 &&
+              sizeof(S16Vec) == 6);
+u16& twvQuatState(J3DTransformInfo* info) {
+    return *reinterpret_cast<u16*>(reinterpret_cast<u8*>(info) + 0x12);
+}
+
+// True: left for later.
+bool twvLeaveQuat(J3DTransformInfo* info) {
+    if (twv_fast_joints_mode == 0) {
+        return false;
+    }
+    twvQuatState(info) = TwvQuatLeft;
+    return twv_fast_joints_mode == 1;
+}
+
+void twvMakeQuat(J3DTransformInfo* info, Quaternion* quat) {
+    if (twv_fast_joints_mode == 0 || twvQuatState(info) != TwvQuatLeft) {
+        return;
+    }
+    twvQuatState(info) = 0;
+    Quaternion made;
+    JMAEulerToQuat(info->mRotation.x, info->mRotation.y, info->mRotation.z, &made);
+    if (twv_fast_joints_mode == 2) {
+        twv_vita_fast_actor_count(TwvFastJoints, 0, memcmp(&made, quat, sizeof made) != 0);
+        return;
+    }
+    *quat = made;
+    twv_vita_fast_actor_count(TwvFastJoints, 2, -1);
+}
+}  // namespace
+
+Quaternion* mDoExt_McaMorfSO::getOldQuaternion() {
+    finishCalc();
+    if (mpTransformInfo != NULL && mpQuat != NULL && mpModel != NULL) {
+        for (int i = mpModel->getModelData()->getJointNum() - 1; i >= 0; i--) {
+            twvMakeQuat(&mpTransformInfo[i], &mpQuat[i]);
+        }
+    }
+    return mpQuat;
+}
+#endif
+
 void mDoExt_McaMorf::calc() {
     if (mpModel == NULL) {
         return;
@@ -1456,6 +1510,9 @@ void mDoExt_McaMorf::calc() {
             mpCallback1->execute(jntNo, var_r29);
         }
 
+#ifdef __vita__
+        if (!twvLeaveQuat(var_r29))
+#endif
         JMAEulerToQuat(var_r29->mRotation.x, var_r29->mRotation.y, var_r29->mRotation.z, var_r27);
         J3DMtxCalcCalcTransformMaya::calcTransform(*var_r29);
     } else if (mCurMorf >= 1.0f || mpTransformInfo == NULL || mpQuat == NULL) {
@@ -1463,6 +1520,9 @@ void mDoExt_McaMorf::calc() {
         if (mpCallback1 != NULL) {
             mpCallback1->execute(jntNo, var_r29);
         }
+#ifdef __vita__
+        if (!twvLeaveQuat(var_r29))
+#endif
         JMAEulerToQuat(var_r29->mRotation.x, var_r29->mRotation.y, var_r29->mRotation.z, var_r27);
         J3DMtxCalcCalcTransformMaya::calcTransform(*var_r29);
     } else {
@@ -1474,6 +1534,9 @@ void mDoExt_McaMorf::calc() {
         }
         f32 var_f30 = 1.0f - var_f31;
 
+#ifdef __vita__
+        twvMakeQuat(var_r29, var_r27);
+#endif
         Quaternion sp8;
         getTransform(jntNo, &sp28);
 
@@ -1588,6 +1651,9 @@ mDoExt_McaMorfSO::mDoExt_McaMorfSO(J3DModelData* param_0, mDoExt_McaMorfCallBack
                                    Z2Creature* param_8, u32 i_modelFlag, u32 i_differedDlistFlag) {
     mTranslate = false;
     mMorfNone = false;
+#ifdef __vita__
+    mTwvLeft = 0;
+#endif
     create(param_0, param_1, param_2, param_3, param_4, param_5, param_6, param_7, param_8,
            i_modelFlag, i_differedDlistFlag);
 }
@@ -1707,6 +1773,9 @@ void mDoExt_McaMorfSO::calc() {
                 mpCallback1->execute(jnt_no, trans_p);
             }
 
+#ifdef __vita__
+            if (!twvLeaveQuat(trans_p))
+#endif
             JMAEulerToQuat(trans_p->mRotation.x, trans_p->mRotation.y, trans_p->mRotation.z,
                            quat_p);
             J3DMtxCalcCalcTransformMaya::calcTransform(*trans_p);
@@ -1717,6 +1786,9 @@ void mDoExt_McaMorfSO::calc() {
                 mpCallback1->execute(jnt_no, trans_p);
             }
 
+#ifdef __vita__
+            if (!twvLeaveQuat(trans_p))
+#endif
             JMAEulerToQuat(trans_p->mRotation.x, trans_p->mRotation.y, trans_p->mRotation.z,
                            quat_p);
             J3DMtxCalcCalcTransformMaya::calcTransform(*trans_p);
@@ -1728,6 +1800,10 @@ void mDoExt_McaMorfSO::calc() {
                 lerp_factor = (mCurMorf - mPrevMorf) / (1.0f - mPrevMorf);
             }
             f32 inv_lerp_factor = 1.0f - lerp_factor;
+
+#ifdef __vita__
+            twvMakeQuat(trans_p, quat_p);
+#endif
 
             J3DTransformInfo trans2;
             getTransform(jnt_no, &trans2);
@@ -1767,6 +1843,9 @@ void mDoExt_McaMorfSO::calc() {
 
 void mDoExt_McaMorfSO::setAnm(J3DAnmTransform* i_anm, int i_attr, f32 i_morf, f32 i_rate,
                               f32 i_start, f32 i_end) {
+#ifdef __vita__
+    finishCalc(); // a fade starts from every joint of the last calc
+#endif
     mpAnm = i_anm;
     setStartFrame(i_start);
 
@@ -1824,6 +1903,9 @@ int mDoExt_McaMorfSO::play(u32 param_0, s8 param_1) {
 }
 
 void mDoExt_McaMorfSO::updateDL() {
+#ifdef __vita__
+    finishCalc();
+#endif
     if (mpModel != NULL) {
         if (mpAnm != NULL) {
             mpAnm->setFrame(mFrameCtrl.getFrame());
@@ -1836,12 +1918,216 @@ void mDoExt_McaMorfSO::updateDL() {
 }
 
 void mDoExt_McaMorfSO::entryDL() {
+#ifdef __vita__
+    finishCalc();
+#endif
     if (mpModel != NULL) {
         mDoExt_modelEntryDL(mpModel);
     }
 }
 
+#ifdef __vita__
+// From DuskOnVita, patch 0097 (MIT). Of the people in the streets of Castle Town the game reads the first joints,
+// down to the head, at every tick, and the others when it draws one; and it draws a few of the eighty there. So
+// modelCalcHead(head) calculates joints 0 to head, and leaves the others and the weighted matrices for the draw
+// (entryDL) or the next animation, whose fade starts from the last pose. Nothing they are made from changes until
+// then but the frame, which is kept in the last joint's place in mpTransformInfo. While a fade runs, which steps at
+// every calc, nothing is left. again: the calc that follows another one with nothing changed in between.
+// Nothing is left either while pictures are made between two ticks (frame interpolation), as every calc records every
+// joint for them. Verify calculates everything as before, then the first joints alone, and at the draw all of them
+// again from the kept frame, and compares; where they differ the game goes on with the original's.
+extern s16 twv_calc_last_joint; // J3DJoint.cpp
+extern "C" int twv_vita_fast_actor_mode(int which);
+#if defined(__arm__)
+static_assert(sizeof(mDoExt_McaMorfSO) == 0x58);
+#endif
+namespace {
+constexpr int TwvFastCrowd = 22; // platform/vita/runtime/fast_actors.hpp FastCrowd
+constexpr int TwvMostJoints = 64;
+
+// Verify only: a calc's joints, and the frames of the calcs that "on" would have left.
+struct TwvPose {
+    Mtx matrix[TwvMostJoints];
+    J3DTransformInfo info[TwvMostJoints];
+    Quaternion quat[TwvMostJoints];
+    u8 scaleFlag[TwvMostJoints];
+};
+struct TwvLeftFrame {
+    const void* morf;
+    f32 frame;
+    u32 when;
+} s_twvLeftFrames[512];
+// The place of this one; else a free place (morf NULL); else that of the calc longest ago, most often of somebody
+// who is gone (somebody who is not goes without this comparison).
+TwvLeftFrame* twvLeftFrame(const void* morf) {
+    TwvLeftFrame* const first = &s_twvLeftFrames[(reinterpret_cast<uintptr_t>(morf) >> 4) % 505];
+    TwvLeftFrame* other = first;
+    for (int i = 0; i < 8; i++) {
+        if (first[i].morf == morf) {
+            return &first[i];
+        }
+        if (other->morf != NULL && (first[i].morf == NULL || first[i].when < other->when)) {
+            other = &first[i];
+        }
+    }
+    return other;
+}
+
+void twvTakePose(J3DModel* model, const J3DTransformInfo* info, const Quaternion* quat, int joints, TwvPose* out) {
+    for (int i = 0; i < joints; i++) {
+        MTXCopy(model->getAnmMtx(i), out->matrix[i]);
+        out->info[i] = info[i];
+        out->quat[i] = quat[i];
+        out->scaleFlag[i] = model->getMtxBuffer()->getScaleFlag(i);
+    }
+}
+
+void twvPutPose(J3DModel* model, J3DTransformInfo* info, Quaternion* quat, int joints, const TwvPose& from) {
+    for (int i = 0; i < joints; i++) {
+        model->setAnmMtx(i, const_cast<Mtx&>(from.matrix[i]));
+        info[i] = from.info[i];
+        quat[i] = from.quat[i];
+        model->getMtxBuffer()->setScaleFlag(i, from.scaleFlag[i]);
+    }
+}
+
+bool twvPoseDiffers(J3DModel* model, const J3DTransformInfo* info, int joints, const TwvPose& before) {
+    for (int i = 0; i < joints; i++) {
+        const J3DTransformInfo& was = before.info[i];
+        if (memcmp(model->getAnmMtx(i), before.matrix[i], sizeof(Mtx)) != 0 ||
+            memcmp(&info[i].mScale, &was.mScale, sizeof was.mScale) != 0 ||
+            memcmp(&info[i].mRotation, &was.mRotation, 6) != 0 ||
+            memcmp(&info[i].mTranslate, &was.mTranslate, sizeof was.mTranslate) != 0 ||
+            model->getMtxBuffer()->getScaleFlag(i) != before.scaleFlag[i])
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Joints 0 to head are each the first child of the one before, and calc() makes joints and weighted matrices only.
+bool twvMayLeave(J3DModel* model, u16 head) {
+    J3DJoint* joint = model->getModelData()->getJointTree().getRootNode();
+    if (joint == NULL || joint->getJntNo() != 0) {
+        return false;
+    }
+    if (model->mSkinDeform != NULL || model->mDeformData != NULL || model->mVtxColorCalc != NULL ||
+        model->mUnkCalc1 != NULL || model->mUnkCalc2 != NULL || model->mCalcCallBack != NULL)
+    {
+        return false;
+    }
+    for (int i = 1; i <= head; i++) {
+        joint = joint->getChild();
+        if (joint == NULL || joint->getJntNo() != i) {
+            return false;
+        }
+    }
+    const int joints = model->getModelData()->getJointNum();
+    return joints > head + 1 && joints <= TwvMostJoints;
+}
+}  // namespace
+
+void mDoExt_McaMorfSO::modelCalcHead(u16 head, bool again) {
+    const int mode = twv_vita_fast_actor_mode(TwvFastCrowd);
+    if (again && mTwvLeft != 0 && mode == 1) {
+        return;
+    }
+    if (mode == 0 || mpModel == NULL || mpAnm == NULL || mpTransformInfo == NULL || mpQuat == NULL ||
+        mCurMorf < 1.0f || mpCallback1 != NULL || mpCallback2 != NULL || dusk::interp::is_enabled() ||
+        !twvMayLeave(mpModel, head))
+    {
+        modelCalc();
+        return;
+    }
+
+    const f32 frame = mFrameCtrl.getFrame();
+    const int joints = mpModel->getModelData()->getJointNum();
+    static TwvPose s_pose;
+    if (mode == 2) {
+        const bool same = again && mTwvLeft != 0;
+        if (same) {
+            twvTakePose(mpModel, mpTransformInfo, mpQuat, joints, &s_pose);
+        }
+        mTwvLeft = 0;
+        modelCalc();
+        bool differs = same && twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose);
+        twvTakePose(mpModel, mpTransformInfo, mpQuat, joints, &s_pose);
+        twv_calc_last_joint = s16(head);
+        mpModel->calc();
+        twv_calc_last_joint = -1;
+        if (twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose)) {
+            differs = true;
+            twvPutPose(mpModel, mpTransformInfo, mpQuat, joints, s_pose);
+        }
+        twv_vita_fast_actor_count(TwvFastCrowd, 0, differs);
+        static u32 s_calcs = 0;
+        *twvLeftFrame(this) = {this, frame, ++s_calcs};
+        mTwvLeft = 2;
+        return;
+    }
+
+    mpAnm->setFrame(frame);
+    mpModel->getModelData()->getJointNodePointer(0)->setMtxCalc(this);
+    twv_calc_last_joint = s16(head);
+    mpModel->calc();
+    twv_calc_last_joint = -1;
+    mpTransformInfo[joints - 1].mTranslate.x = frame;
+    mTwvLeft = 1;
+    twv_vita_fast_actor_count(TwvFastCrowd, 1, -1);
+}
+
+void mDoExt_McaMorfSO::twvFinishCalc() {
+    const bool verify = mTwvLeft == 2;
+    mTwvLeft = 0;
+    const int joints = mpModel->getModelData()->getJointNum();
+    f32 frame = mpTransformInfo[joints - 1].mTranslate.x;
+    static TwvPose s_pose;
+    if (verify) {
+        TwvLeftFrame* const left = twvLeftFrame(this);
+        if (left->morf != this) { // another one took its place
+            return;
+        }
+        left->morf = NULL;
+        frame = left->frame;
+        twvTakePose(mpModel, mpTransformInfo, mpQuat, joints, &s_pose);
+    }
+    // The animation and the joints are shared by everybody who has this body, and the callbacks use the matrix stack:
+    // those go back to what the last calc left there.
+    J3DJoint* const root = mpModel->getModelData()->getJointNodePointer(0);
+    J3DMtxCalc* const calc = root->getMtxCalc();
+    const f32 sharedFrame = mpAnm->getFrame();
+    const f32 morf = mCurMorf;
+    Mtx stack;
+    MTXCopy(mDoMtx_stack_c::now, stack);
+    mCurMorf = 1.0f;
+    mpAnm->setFrame(frame);
+    root->setMtxCalc(this);
+    mpModel->calc();
+    root->setMtxCalc(calc);
+    mpAnm->setFrame(sharedFrame);
+    mCurMorf = morf;
+    MTXCopy(stack, mDoMtx_stack_c::now);
+    if (!verify) {
+        twv_vita_fast_actor_count(TwvFastCrowd, 2, -1);
+        return;
+    }
+    const bool differs = twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose);
+    if (differs) {
+        twvPutPose(mpModel, mpTransformInfo, mpQuat, joints, s_pose);
+        mpModel->calcWeightEnvelopeMtx();
+    }
+    twv_vita_fast_actor_count(TwvFastCrowd, 0, differs);
+}
+#endif
+
 void mDoExt_McaMorfSO::modelCalc() {
+#ifdef __vita__
+    if (mTwvLeft == 1 && mCurMorf < 1.0f) {
+        twvFinishCalc();  // a fade that began without setAnm()
+    }
+    mTwvLeft = 0;
+#endif
     if (mpModel != NULL) {
         if (mpAnm != NULL) {
             mpAnm->setFrame(mFrameCtrl.getFrame());
@@ -2383,6 +2669,203 @@ int mDoExt_3Dline_c::init(u16 param_0, int param_1, BOOL param_2) {
     return 1;
 }
 
+#ifdef __vita__
+// Vita (from DuskOnVita, patch 94, --vita-fast-hidden-lines): the ropes, the reins, the shadow beasts' hair.
+// update() makes ribbons that face the camera out of the lines' points: for the painter only, and in the
+// same arrays until the painter has used them. In a tick that another tick follows before the paint the
+// points and the camera are copied instead, and the next update drops the copy; ribbons that are painted
+// without one are made from the copy. 1 on; 2 verify (the ribbons are made in every tick, and made again
+// from the copy when it is dropped or painted, and compared).
+#include <vector>
+#include "helpers/duskonvita/kept_places.hpp"
+extern "C" int twv_vita_fast_actor_mode(int which);
+extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+namespace {
+constexpr int TwvFastHiddenLines = 20; // platforms/vita/src/fast_actors.hpp FastHiddenLines
+struct TwvKeptPoints {
+    mDoExt_3DlineMat_c* owner;
+    bool made; // verify: the ribbons are there as well
+    cXyz eye;
+    std::vector<cXyz> points;
+    std::vector<f32> sizes; // the lines whose width changes from point to point
+};
+twv::vita::KeptPlaces<TwvKeptPoints, 64> sTwvKeptPoints;
+bool sTwvMakesLines = false; // update() is called from here
+
+// A material's lines: how many, the points of each, and which of the two sets of arrays is next.
+struct TwvLines {
+    mDoExt_3Dline_c* lines;
+    int lineNum;
+    int num;
+    int at;
+    bool sized;
+    bool textured;
+};
+
+void twvCopyPoints(TwvKeptPoints& kept, const TwvLines& of) {
+    const size_t all = of.lineNum * of.num;
+    if (kept.points.size() < all) {
+        kept.points.resize(all);
+    }
+    if (of.sized && kept.sizes.size() < all) {
+        kept.sizes.resize(all);
+    }
+    kept.eye = dComIfGd_getView()->lookat.eye;
+    for (int i = 0; i < of.lineNum; i++) {
+        memcpy((void*)&kept.points[i * of.num], of.lines[i].field_0x0, of.num * sizeof(cXyz));
+        if (of.sized) {
+            memcpy(&kept.sizes[i * of.num], of.lines[i].field_0x4, of.num * sizeof(f32));
+        }
+    }
+}
+
+// The ribbons of a copy, into the lines' arrays. update: the material's own, with its last parameters.
+template <class Update>
+void twvMakeLines(TwvKeptPoints& kept, const TwvLines& of, Update update) {
+    static std::vector<mDoExt_3Dline_c> own;
+    own.assign(of.lines, of.lines + of.lineNum);
+    view_class* const view = dComIfGd_getView();
+    const cXyz eye = view->lookat.eye;
+    view->lookat.eye = kept.eye;
+    for (int i = 0; i < of.lineNum; i++) {
+        of.lines[i].field_0x0 = &kept.points[i * of.num];
+        if (of.sized) {
+            of.lines[i].field_0x4 = &kept.sizes[i * of.num];
+        }
+    }
+    sTwvMakesLines = true;
+    update();
+    sTwvMakesLines = false;
+    view->lookat.eye = eye;
+    for (int i = 0; i < of.lineNum; i++) {
+        of.lines[i].field_0x0 = own[i].field_0x0;
+        of.lines[i].field_0x4 = own[i].field_0x4;
+    }
+}
+
+// Verify: the copy still gives the ribbons that update() had made.
+template <class Update>
+void twvCompareLines(TwvKeptPoints& kept, const TwvLines& of, Update update) {
+    static std::vector<cXyz> pos;
+    static std::vector<mDoExt_3Dline_field_0x10_c> nrm;
+    static std::vector<cXy> tex;
+    static std::vector<mDoExt_3Dline_c> made;
+    const int vertices = of.num * 2;
+    pos.resize(of.lineNum * vertices);
+    nrm.resize(of.lineNum * vertices);
+    tex.resize(of.lineNum * vertices);
+    made.assign(of.lines, of.lines + of.lineNum);
+    for (int i = 0; i < of.lineNum; i++) {
+        of.lines[i].field_0x8[of.at] = &pos[i * vertices];
+        of.lines[i].field_0x10[of.at] = &nrm[i * vertices];
+        if (of.textured) { // update() writes one of the two coordinates
+            memcpy((void*)&tex[i * vertices], made[i].field_0x18[of.at], vertices * sizeof(cXy));
+            of.lines[i].field_0x18[of.at] = &tex[i * vertices];
+        }
+    }
+    twvMakeLines(kept, of, update);
+    bool differs = false;
+    for (int i = 0; i < of.lineNum; i++) {
+        const int first = i * vertices;
+        differs = differs || memcmp((void*)made[i].field_0x8[of.at], (void*)&pos[first], vertices * sizeof(cXyz)) != 0 ||
+                  memcmp(made[i].field_0x10[of.at], &nrm[first], vertices * sizeof(nrm[0])) != 0 ||
+                  (of.textured &&
+                   memcmp((void*)made[i].field_0x18[of.at], (void*)&tex[first], vertices * sizeof(cXy)) != 0);
+        of.lines[i] = made[i];
+    }
+    twv_vita_fast_actor_count(TwvFastHiddenLines, 0, differs ? 1 : 0);
+}
+
+// The copy goes: the ribbons are painted (needed), or update() makes the next ones. It makes these first
+// (needed) when it has fewer points: the rest of the arrays stays, and a longer line may paint it later.
+template <class Update>
+void twvDrop(u16& number, const mDoExt_3DlineMat_c* owner, const TwvLines& of, bool needed, Update update) {
+    const u16 held = number;
+    number = 0;
+    TwvKeptPoints* const kept = sTwvKeptPoints.of(held, owner);
+    if (kept == NULL) {
+        return;
+    }
+    if (kept->made) {
+        twvCompareLines(*kept, of, update);
+    } else if (needed) {
+        twvMakeLines(*kept, of, update);
+        twv_vita_fast_actor_count(TwvFastHiddenLines, 2, -1);
+    }
+    sTwvKeptPoints.give(held);
+}
+
+// update(), once it has its parameters: true, there is nothing left to do.
+template <class Update, class Held>
+bool twvLeave(u16& number, mDoExt_3DlineMat_c* owner, const TwvLines& of, Update update, Held held) {
+    const int mode = sTwvMakesLines ? 0 : twv_vita_fast_actor_mode(TwvFastHiddenLines);
+    if (mode == 0 || of.num < 2 || !vita::moreSteps) {
+        return false;
+    }
+    if (mode == 2) {
+        sTwvMakesLines = true;
+        update();
+        sTwvMakesLines = false;
+    }
+    number = sTwvKeptPoints.take(held);
+    if (number == 0) {
+        return mode == 2;
+    }
+    TwvKeptPoints& kept = sTwvKeptPoints[number];
+    kept.owner = owner;
+    kept.made = mode == 2;
+    twvCopyPoints(kept, of);
+    if (mode == 1) {
+        twv_vita_fast_actor_count(TwvFastHiddenLines, 1, -1);
+    }
+    return true;
+}
+}  // namespace
+
+// The place's owner may be either class, or neither any more: only the number they share is read.
+struct TwvLineNumber : mDoExt_3DlineMat_c {
+    static u16 of(const mDoExt_3DlineMat_c* mat) { return mat->*&TwvLineNumber::mTwvKept; }
+};
+
+void mDoExt_3DlineMat0_c::twvUpdate() {
+    if (mInterpKind == LINE_PER_POINT_WIDTH) {
+        update(field_0x14, field_0x8, field_0xc);
+    } else {
+        update(field_0x14, mInterpWidth, field_0x8, mInterpTaper, field_0xc);
+    }
+}
+
+void mDoExt_3DlineMat0_c::twvDropLines(bool needed) {
+    twvDrop(mTwvKept, this, {field_0x18, field_0x10, field_0x14, field_0x16, mInterpKind == LINE_PER_POINT_WIDTH, false},
+            needed, [this] { twvUpdate(); });
+}
+
+bool mDoExt_3DlineMat0_c::twvLeaveLines() {
+    return twvLeave(mTwvKept, this,
+                    {field_0x18, field_0x10, field_0x14, field_0x16, mInterpKind == LINE_PER_POINT_WIDTH, false},
+                    [this] { twvUpdate(); }, TwvLineNumber::of);
+}
+
+void mDoExt_3DlineMat1_c::twvUpdate() {
+    if (mInterpKind == LINE_PER_POINT_WIDTH) {
+        update(field_0x34, mColor, mpTevStr);
+    } else {
+        update(field_0x34, mInterpWidth, mColor, mInterpTaper, mpTevStr);
+    }
+}
+
+void mDoExt_3DlineMat1_c::twvDropLines(bool needed) {
+    twvDrop(mTwvKept, this, {mpLines, mNumLines, field_0x34, mIsDrawn, mInterpKind == LINE_PER_POINT_WIDTH, true},
+            needed, [this] { twvUpdate(); });
+}
+
+bool mDoExt_3DlineMat1_c::twvLeaveLines() {
+    return twvLeave(mTwvKept, this,
+                    {mpLines, mNumLines, field_0x34, mIsDrawn, mInterpKind == LINE_PER_POINT_WIDTH, true},
+                    [this] { twvUpdate(); }, TwvLineNumber::of);
+}
+#endif
+
 int mDoExt_3DlineMat0_c::init(u16 param_0, u16 param_1, int param_2) {
     field_0x10 = param_0;
     field_0x12 = param_1;
@@ -2404,6 +2887,9 @@ int mDoExt_3DlineMat0_c::init(u16 param_0, u16 param_1, int param_2) {
     mInterpWidth = 0.0f;
     mInterpTaper = 0;
     mInterpKind = LINE_NONE;
+#ifdef __vita__
+    mTwvKept = 0;
+#endif
     dusk::interp::line::reset(this);
 #endif
     return 1;
@@ -2439,6 +2925,11 @@ void mDoExt_3DlineMat0_c::setMaterial() {
 
 void mDoExt_3DlineMat0_c::draw() {
     ZoneScoped;
+#ifdef __vita__
+    if (mTwvKept != 0) {
+        twvDropLines(true);
+    }
+#endif
     GXSetTevColor(GX_TEVREG2, field_0x8);
 
     if (field_0xc != NULL) {
@@ -2474,6 +2965,11 @@ void mDoExt_3DlineMat0_c::draw() {
 
 void mDoExt_3DlineMat0_c::update(int param_0, f32 param_1, GXColor& param_2, u16 param_3,
                                      dKy_tevstr_c* param_4) {
+#ifdef __vita__
+    if (mTwvKept != 0) {
+        twvDropLines(param_0 >= 0 && param_0 < field_0x14);
+    }
+#endif
     field_0x8 = param_2;
     field_0xc = param_4;
 
@@ -2489,6 +2985,12 @@ void mDoExt_3DlineMat0_c::update(int param_0, f32 param_1, GXColor& param_2, u16
     mInterpWidth = param_1;
     mInterpTaper = param_3;
     mInterpKind = LINE_UNIFORM_WIDTH;
+#endif
+
+#ifdef __vita__
+    if (twvLeaveLines()) {
+        return;
+    }
 #endif
 
     view_class* sp_2c = dComIfGd_getView();
@@ -2598,6 +3100,11 @@ void mDoExt_3DlineMat0_c::update(int param_0, f32 param_1, GXColor& param_2, u16
 }
 
 void mDoExt_3DlineMat0_c::update(int param_0, GXColor& param_2, dKy_tevstr_c* param_4) {
+#ifdef __vita__
+    if (mTwvKept != 0) {
+        twvDropLines(param_0 >= 0 && param_0 < field_0x14);
+    }
+#endif
     field_0x8 = param_2;
     field_0xc = param_4;
 
@@ -2610,6 +3117,12 @@ void mDoExt_3DlineMat0_c::update(int param_0, GXColor& param_2, dKy_tevstr_c* pa
     }
 
     IF_DUSK(mInterpKind = LINE_PER_POINT_WIDTH);
+
+#ifdef __vita__
+    if (twvLeaveLines()) {
+        return;
+    }
+#endif
 
     view_class* sp_34 = dComIfGd_getView();
 
@@ -2731,6 +3244,9 @@ int mDoExt_3DlineMat1_c::init(u16 param_0, u16 param_1, ResTIMG* param_2, int pa
     mInterpWidth = 0.0f;
     mInterpTaper = 0;
     mInterpKind = LINE_NONE;
+#ifdef __vita__
+    mTwvKept = 0;
+#endif
     dusk::interp::line::reset(this);
 #endif
 
@@ -2777,6 +3293,11 @@ void mDoExt_3DlineMat1_c::setMaterial() {
 
 void mDoExt_3DlineMat1_c::draw() {
     ZoneScoped;
+#ifdef __vita__
+    if (mTwvKept != 0) {
+        twvDropLines(true);
+    }
+#endif
     GXLoadTexObj(&mTextureObject, GX_TEXMAP0);
     GXSetTexCoordScaleManually(GX_TEXCOORD0, 1, GXGetTexObjWidth(&mTextureObject), GXGetTexObjHeight(&mTextureObject));
     GXSetTevColor(GX_TEVREG2, mColor);
@@ -2816,6 +3337,11 @@ void mDoExt_3DlineMat1_c::draw() {
 }
 
 void mDoExt_3DlineMat1_c::update(int param_0, f32 param_1, GXColor& param_2, u16 param_3, dKy_tevstr_c* param_4) {
+#ifdef __vita__
+    if (mTwvKept != 0) {
+        twvDropLines(param_0 >= 0 && param_0 < field_0x34);
+    }
+#endif
     mColor = param_2;
     this->mpTevStr = param_4;
     if (param_0 < 0) {
@@ -2830,6 +3356,12 @@ void mDoExt_3DlineMat1_c::update(int param_0, f32 param_1, GXColor& param_2, u16
     mInterpWidth = param_1;
     mInterpTaper = param_3;
     mInterpKind = LINE_UNIFORM_WIDTH;
+#endif
+
+#ifdef __vita__
+    if (twvLeaveLines()) {
+        return;
+    }
 #endif
 
     view_class* sp_3c = dComIfGd_getView();
@@ -2994,6 +3526,11 @@ void mDoExt_3DlineMat2_c::setMaterial() {
 }
 
 void mDoExt_3DlineMat1_c::update(int param_0, GXColor& param_2, dKy_tevstr_c* param_4) {
+#ifdef __vita__
+    if (mTwvKept != 0) {
+        twvDropLines(param_0 >= 0 && param_0 < field_0x34);
+    }
+#endif
     mColor = param_2;
     this->mpTevStr = param_4;
     if (param_0 < 0) {
@@ -3005,6 +3542,12 @@ void mDoExt_3DlineMat1_c::update(int param_0, GXColor& param_2, dKy_tevstr_c* pa
     }
 
     IF_DUSK(mInterpKind = LINE_PER_POINT_WIDTH);
+
+#ifdef __vita__
+    if (twvLeaveLines()) {
+        return;
+    }
+#endif
 
     view_class* stack_3c = dComIfGd_getView();
     mDoExt_3Dline_c* sp_38 = mpLines;

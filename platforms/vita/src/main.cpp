@@ -82,6 +82,7 @@ bool JKRHeap::dump_sort() { return true; }
 
 namespace {
 bool skipDiscarded = true;  // jobs=0 or 1 in args.txt: draw them, to compare
+float startTime = -1;  // With stage=: hour of the day, for tests
 bool equip = false;  // With stage=: Link has what he needs for the bosses, for tests
 std::string isoPath = DATA_DIR "/game.iso";
 
@@ -115,17 +116,28 @@ void readArguments(const char* path) {
         else if (name == "remote") vita::options.remote = number != 0;
         else if (name == "clock") vita::options.clock = number;
         else if (name == "vsc") vita::options.vsc = number;
-        else if (name == "trace") vita::options.trace = number, vita::detailTimes = number != 0;
+        else if (name == "trace") {
+            vita::options.trace = number;
+            if (number > 1000) {  // 3150185: like 3, but every draw from 150 to 185
+                vita::options.trace = 3;
+                vita::traceFrom = vita::traceLimit = number / 1000 % 1000;
+                vita::traceTo = number % 1000;
+                vita::traceStep = 1;
+            }
+            vita::detailTimes = number != 0;
+        }
         else if (name == "jobs") vita::jobs::enabled = number & 1, skipDiscarded = number & 2, vita::jobs::disabled = number >> 2;
         else if (name == "fps") vita::options.fps = number;
         else if (name == "effects") vita::options.effects = number;
         else if (name == "bloom") vita::options.bloom = number;
         else if (name == "shadows") vita::options.shadows = number;
+        else if (name == "fast") vita::fastMode = number, vita::applyFast();
         else if (name == "showfps") vita::options.showFps = number != 0;
         else if (name == "language") vita::options.language = number;
         else if (name == "log") vita::logLevel(number);
         else if (name == "iso") isoPath = value;
         else if (name == "develop") mDoMain::developmentMode = number, dusk::OSReportReallyForceEnable = number != 0;
+        else if (name == "time") startTime = float(atof(value));
         else if (name == "equip") equip = number != 0;
         else if (name == "save") dusk::SaveRequested = number;
         else if (name == "stage") {
@@ -343,6 +355,10 @@ void mainLoop() {
                 dusk::processGameCombos();
                 vita::Timed step(vita::Part::Steps);
                 fapGm_Execute();
+                if (startTime >= 0 && !dusk::StageRequested.set) {
+                    dComIfGs_setTime(startTime * 15);
+                    startTime = -1;
+                }
                 if (equip && !dusk::StageRequested.set) {  // The place is chosen, but not loaded yet
                     equip = false;
                     giveEquipment();

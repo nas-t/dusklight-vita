@@ -362,6 +362,12 @@ void dMapInfo_c::remove() {}
 
 DUSK_GAME_DATA dDrawPath_c::layer_data* dMpath_c::mLayerList;
 
+#ifdef __vita__
+// See twv_vita_minimap_path: changes whenever a room's map data is set or dropped, so
+// that a room loaded where another one was is not taken for it. Game thread only.
+u32 twv_vita_map_data = 0;
+#endif
+
 // these are needed for sinit, but its got reversed reg alloc?
 DUSK_GAME_DATA f32 dMpath_c::mMinX = FLT_MAX;
 
@@ -531,6 +537,9 @@ void dMpath_c::setPointer(s8 i_roomNo, void* i_data, int i_mapLayerNo) {
         roomNo = i_roomNo;
 
         reset();
+#ifdef __vita__
+        twv_vita_map_data++;
+#endif
         data_80450E88 = true;
         setPointer(room, &mBottomFloorNo, &mTopFloorNo);
 
@@ -581,6 +590,9 @@ static u8 data_80450636 = 0x01;
 
 void dMpath_c::reset() {
     if (data_80450636) {
+#ifdef __vita__
+        twv_vita_map_data++;
+#endif
         for (int i = 0; i < 0x40; i++) {
             for (int j = 0; j < 2; j++) {
                 mLayerList->mRooms[j][i] = NULL;
@@ -599,6 +611,9 @@ void dMpath_c::reset() {
 }
 
 void dMpath_c::remove() {
+#ifdef __vita__
+    twv_vita_map_data++;
+#endif
     data_80450636 = 1;
     dMpath_n::m_texObjAgg.remove();
     dMapInfo_c::remove();

@@ -7,7 +7,15 @@
 #include "SSystem/SComponent/c_node.h"
 #include <types.h>
 
+#ifdef __vita__
+// DuskOnVita's patch 31: c_node.cpp's change count (list heads change here too).
+extern "C" unsigned int twv_cls_generation;
+#endif
+
 void cLs_Init(node_list_class* list) {
+#ifdef __vita__
+    __atomic_fetch_add(&twv_cls_generation, 1u, __ATOMIC_RELAXED);
+#endif
     list->mpHead = NULL;
     list->mpTail = NULL;
     list->mSize = 0;

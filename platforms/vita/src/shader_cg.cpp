@@ -2,6 +2,7 @@
 // Follows Aurora's gx/shader.cpp, which does the same for WebGPU.
 #include "platform.hpp"
 #include "render.hpp"
+#include "helpers/batch.hpp"
 
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
@@ -94,6 +95,25 @@ struct Generator {
     std::string vertex, fragment;          // Cg, for the compiler of the Vita
     std::string glslVertex, glslFragment;  // The same in GLSL 450, for vita-shaderc on the PC
 
+    // Which constants are used, and for a variant what is known of them
+    enum Known { Anything, Zero, One, Unit /* from 0 to 1 */ };
+    std::vector<ConstantUse> constants;
+    bool variant = false;
+    uint64_t knownValues = 0;
+
+    Known use(Uni kind, unsigned index, bool alpha) {
+        const uint8_t part = alpha ? 2 : 1;
+        for (size_t i = 0; i < constants.size(); i++) {
+            auto& c = constants[i];
+            if (c.kind == kind && c.index == index) {
+                if (!variant) c.parts |= part;
+                return variant ? Known(knownValues >> (i * 4 + (alpha ? 2 : 0)) & 3) : Anything;
+            }
+        }
+        if (!variant) constants.push_back({kind, static_cast<uint8_t>(index), part, fs.get(kind, index)});
+        return Anything;
+    }
+
     std::string f(Uni kind, unsigned index, unsigned count = 1, unsigned offset = 0) {
         return format("f[{}]", fs.get(kind, index, count) + offset);
     }
@@ -105,7 +125,11 @@ struct Generator {
 
     bool has(GXAttr attr) const { return config.attrs[attr].attrType != GX_NONE; }
 
-    std::string color(int i) const { return has(GXAttr(GX_VA_CLR0 + i)) ? format("aClr{}", i) : "float4(0.0,0.0,0.0,0.0)"; }
+    std::string color(int i) const {
+        if (!has(GXAttr(GX_VA_CLR0 + i))) return "float4(0.0,0.0,0.0,0.0)";
+        const bool own = (layout & LayoutCopies) && (i == 1 || !has(GX_VA_CLR1));  // See drawCopies
+        return own ? format("(aClr{} * aCopyClr)", i) : format("aClr{}", i);
+    }
 
     std::string texIndex(int i) const {  // Texture matrix of the vertex
         return i < 3 ? format("aIdx0.{}", "yzw"[i]) : format("aIdx1.{}", "xyzw"[(i - 3) & 3]);
@@ -252,7 +276,12 @@ struct Generator {
             const int base = vs.get(Uni::AllPosTex, 0, 60);
             vertex += format("  int m = int(aIdx0.x);\n  float3 mv = mul3(float4(aPos, 1.0), m + {});\n", base);
         } else {
-            vertex += format("  float3 mv = mul3(float4(aPos, 1.0), {});\n", vs.get(Uni::CurrentPos, 0, 3));
+            if (layout & LayoutCopies) {
+                vertex += "  float4 local = float4(aPos, 1.0);\n"
+                          "  float3 placed = float3(dot(local, aCopy0), dot(local, aCopy1), dot(local, aCopy2));\n";
+            }
+            vertex += format("  float3 mv = mul3(float4({}, 1.0), {});\n", layout & LayoutCopies ? "placed" : "aPos",
+                             vs.get(Uni::CurrentPos, 0, 3));
         }
         const int proj = vs.get(Uni::Projection, 0, 4);
         vertex += format("  float4 clip = project(mv, {});\n", proj);
@@ -299,13 +328,13 @@ struct Generator {
         }
         texCoords();
         if (config.fogType != GX_FOG_NONE) {
-            // The part of the fog that is linear in the picture: x / y (perspective) or x
+            // The part of the fog that is linear in the picture: x / y (perspective) or x, without what stays clear
             const std::string fog = v(Uni::Fog, 0);
             if (config.fogType & 8) {
-                vertex += format("  oFog = {0}.x * ({0}.y + clip.z * {0}.z);\n", fog);
+                vertex += format("  oFog = {0}.x * ({0}.y + clip.z * {0}.z) - {0}.w;\n", fog);
             } else {
                 // The constants fit to the projection, so that x / y grows evenly with the distance
-                vertex += format("  oFog = {0}.x * clip.w / ({0}.y * clip.w - clip.z * {0}.z);\n", fog);
+                vertex += format("  oFog = {0}.x * clip.w / ({0}.y * clip.w - clip.z * {0}.z) - {0}.w;\n", fog);
             }
         }
         // GX has depths from -w to 0
@@ -323,6 +352,7 @@ struct Generator {
             if (layout & (LayoutTex0 << i)) params += format(", float2 aTex{}", i);
         }
         if (layout & LayoutLine) params += ", float3 aEnd, float2 aCorner";
+        if (layout & LayoutCopies) params += ", float4 aCopy0, float4 aCopy1, float4 aCopy2, float4 aCopyClr";
         params += ",\n  out float4 oPos : POSITION";
         for (int i = 0; i < 2; i++) {
             if (info.sampledColorChannels.test(i)) params += format(", out float4 oClr{0} : COLOR{0}", i);
@@ -351,6 +381,7 @@ struct Generator {
             if (layout & (LayoutTex0 << i)) input("vec2", format("aTex{}", i));
         }
         if (layout & LayoutLine) input("vec3", "aEnd"), input("vec2", "aCorner");
+        if (layout & LayoutCopies) input("vec4", "aCopy0"), input("vec4", "aCopy1"), input("vec4", "aCopy2"), input("vec4", "aCopyClr");
         glslVertex += format("out gl_PerVertex {{ vec4 gl_Position; }};\n#define oPos gl_Position\n{}void main() {{\n{}}}\n", functions, vertex);
         vertex = format("uniform float4 u[{}];\n{}void main({}) {{\n{}}}\n", vs.size, functions, params, vertex);
     }
@@ -390,7 +421,12 @@ struct Generator {
             const auto number = format("{:.3f}", (8 - sel) / 8.f);
             return alpha ? number : format("half3({0},{0},{0})", number);
         }
-        if (!alpha && sel >= GX_TEV_KCSEL_K0 && sel <= GX_TEV_KCSEL_K3) {
+        const bool whole = !alpha && sel >= GX_TEV_KCSEL_K0 && sel <= GX_TEV_KCSEL_K3;
+        const int part = sel - GX_TEV_KCSEL_K0_R;
+        const Known known = whole ? use(Uni::KColor, sel - GX_TEV_KCSEL_K0, false) : use(Uni::KColor, part & 3, (part >> 2 & 3) == 3);
+        if (known == Zero) return "";
+        if (known == One) return alpha ? "1.0" : "half3(1.0,1.0,1.0)";
+        if (whole) {
             return format("half3({}.rgb)", f(Uni::KColor, sel - GX_TEV_KCSEL_K0));
         }
         const int n = sel - GX_TEV_KCSEL_K0_R;
@@ -410,6 +446,9 @@ struct Generator {
         const char* part = alpha ? "a" : "rgb";
         const bool own = alpha ? alphaWritten[reg] : colorWritten[reg];
         if (!own) {
+            const Known known = use(raw ? Uni::TevReg : Uni::TevRegWrapped, reg, alpha);
+            if (known == Zero) return "";
+            if (known == One) return alpha ? "1.0" : "half3(1.0,1.0,1.0)";
             const auto reg4 = f(raw ? Uni::TevReg : Uni::TevRegWrapped, reg);
             return format("{}({}.{})", alpha ? "half" : "half3", reg4, part);
         }
@@ -421,7 +460,7 @@ struct Generator {
     }
     bool colorWritten[4]{}, alphaWritten[4]{};
 
-    static std::string three(const std::string& value) { return format("half3({0},{0},{0})", value); }
+    static std::string three(const std::string& value) { return value.empty() ? "" : format("half3({0},{0},{0})", value); }
 
     std::string colorArg(GXTevColorArg arg, int index, const TevStage& stage, bool raw) {
         switch (arg) {
@@ -471,15 +510,18 @@ struct Generator {
     }
 
     // An empty argument is zero
-    static std::string combine(const TevOp& op, const std::string& a, const std::string& b, const std::string& c,
-                               const std::string& d, const std::string& ca, const std::string& cb, bool alpha, Range dRange, Range& range) {
+    std::string combine(const TevOp& op, const std::string& a, const std::string& b, const std::string& c,
+                               const std::string& d, const std::string& ca, const std::string& cb, bool alpha, Range dRange, Range& range) const {
         const char* zero = alpha ? "0.0" : "half3(0.0,0.0,0.0)";
         const auto orZero = [&](const std::string& s) { return s.empty() ? std::string(zero) : s; };
         std::string value;
         range = {0.f, 1.f};  // What it can be without a clamp. The inputs a, b and c always are from 0 to 1
         if (op.op == GX_TEV_ADD || op.op == GX_TEV_SUB) {
             std::string mix;
+            const std::string one = alpha ? "1.0" : "half3(1.0,1.0,1.0)";
             if (c.empty()) mix = a;
+            else if (variant && c == one) mix = b;
+            else if (variant && a.empty() && b == one) mix = c;
             else if (a.empty() && b.empty()) mix = "";
             else if (a.empty()) mix = format("({} * {})", b, c);
             else if (b.empty()) mix = format("({0} - {0} * {1})", a, c);
@@ -536,7 +578,10 @@ struct Generator {
         }
         if (range.wrapped()) return value;
         if (op.clamp) {
+            const bool positive = range.low >= 0.f, small = range.high <= 1.f;
             range = {0.f, 1.f};
+            if (variant && positive) return format("min({}, 1.0)", value);
+            if (variant && small) return format("max({}, 0.0)", value);
             return format("saturate({})", value);
         }
         if (range.low >= -4.f && range.high <= 4.f) return value;
@@ -738,13 +783,16 @@ struct Generator {
             // Alpha reads the registers as they were before the color was written
             const bool ownColor = s.colorPass.d <= GX_CC_A2, ownAlpha = s.alphaPass.d <= GX_CA_A2;
             const int colorReg = ownColor ? s.colorPass.d / 2 : 0;
-            const Range unknown{-4.f, 4.f};
+            const auto constant = [&](int reg, bool isAlpha) {
+                const Known known = variant ? use(Uni::TevReg, reg, isAlpha) : Anything;
+                return known == Zero ? Range{0.f, 0.f} : known == One ? Range{1.f, 1.f} : known == Unit ? Range{0.f, 1.f} : Range{-4.f, 4.f};
+            };
             const auto konst = [](int sel) { return sel <= GX_TEV_KCSEL_1_8 ? Range{(8 - sel) / 8.f, (8 - sel) / 8.f} : Range{0.f, 1.f}; };
             const Range colorD = !ownColor ? s.colorPass.d == GX_CC_KONST ? konst(s.kcSel) : Range{0.f, 1.f}
-                                 : s.colorPass.d & 1 ? alphaWritten[colorReg] ? alphaRange[colorReg] : unknown
-                                                     : colorWritten[colorReg] ? colorRange[colorReg] : unknown;
+                                 : s.colorPass.d & 1 ? alphaWritten[colorReg] ? alphaRange[colorReg] : constant(colorReg, true)
+                                                     : colorWritten[colorReg] ? colorRange[colorReg] : constant(colorReg, false);
             const Range alphaD = !ownAlpha ? s.alphaPass.d == GX_CA_KONST ? konst(s.kaSel) : Range{0.f, 1.f}
-                                           : alphaWritten[s.alphaPass.d] ? alphaRange[s.alphaPass.d] : unknown;
+                                           : alphaWritten[s.alphaPass.d] ? alphaRange[s.alphaPass.d] : constant(s.alphaPass.d, true);
             Range newColor, newAlpha;
             const auto color = combine(s.colorOp, ca, cb, colorArg(s.colorPass.c, i, s, false), colorArg(s.colorPass.d, i, s, true),
                                        ca, cb, false, colorD, newColor);
@@ -780,7 +828,7 @@ struct Generator {
         }
         if (config.fogType != GX_FOG_NONE) {
             const auto fog = f(Uni::FogColor, 0);
-            fragment += format("  half fog = saturate({} - {}.w);\n", "iFog", fog);
+            fragment += "  half fog = saturate(iFog);\n";
             switch (config.fogType & 7) {
             case 4: fragment += "  fog = 1.0 - exp2(-8.0 * fog);\n"; break;
             case 5: fragment += "  fog = 1.0 - exp2(-8.0 * fog * fog);\n"; break;
@@ -1108,7 +1156,12 @@ static void setLayout(GLuint program, uint32_t layout) {
         add("aEnd", SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 12);
         add("aCorner", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 8);
     }
-    if (!vglProgramVertexLayout(program, fields.data(), fields.size(), at)) {
+    static const vglVertexField copies[] = {{"aCopy0", SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0},
+                                            {"aCopy1", SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 16},
+                                            {"aCopy2", SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 32},
+                                            {"aCopyClr", SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 48}};
+    if (!vglProgramVertexLayoutInstanced(program, fields.data(), fields.size(), at, copies, layout & LayoutCopies ? 4 : 0,
+                                         sizeof(LeafCopy))) {
         Log.error("vertex layout {:x} refused", layout);
     }
 }
@@ -1271,7 +1324,7 @@ const Program& lookUpProgram(const ShaderConfig& source, bool replaceAlpha, unsi
     if (!slot) {
         slot = std::make_unique<Program>();
         slot->info = info;
-        slot->layout = layoutOf(config);
+        slot->layout = layoutOf(config) | (sameLights & 4 ? LayoutCopies : 0);
         // The first run only finds the registers. The lights go last, because only as many as there are get written
         Generator first{config, info, replaceAlpha, sameLights, slot->layout, {slot->vertex}, {slot->fragment}};
         first.vertexStage();
@@ -1286,6 +1339,9 @@ const Program& lookUpProgram(const ShaderConfig& source, bool replaceAlpha, unsi
         slot->vertexSize = generator.vs.size;
         slot->fragmentSize = generator.fs.size;
         slot->number = programs.size();
+        slot->constants = generator.constants;
+        slot->config = std::make_unique<ShaderConfig>(config);
+        slot->replaceAlpha = replaceAlpha;
         if (options.trace) {
             const SceUID file = sceIoOpen(DATA_DIR "/sources.txt", SCE_O_WRONLY | SCE_O_CREAT | (slot->number == 1 ? SCE_O_TRUNC : SCE_O_APPEND), 0777);
             const auto text = format("==== {}\n{}----\n{}", slot->number, generator.vertex, generator.fragment);
@@ -1306,6 +1362,7 @@ const Program& lookUpProgram(const ShaderConfig& source, bool replaceAlpha, unsi
             fragment = stageHash(GL_CG_FRAGMENT_SHADER_EXT, generator.fragment);
         }
         Log.debug("program {} from {}, {:016x}", slot->number, ours ? "vita-shaderc" : "the compiler of the Vita", fragment);
+        slot->vertexHash = ours ? vertex : 0;
         const GLuint vs = findStage(GL_CG_VERTEX_SHADER_EXT, generator.vertex, vertex, wait);
         const GLuint fs = findStage(GL_CG_FRAGMENT_SHADER_EXT, generator.fragment, fragment, wait);
         if (vs && fs) {
@@ -1316,5 +1373,60 @@ const Program& lookUpProgram(const ShaderConfig& source, bool replaceAlpha, unsi
         frameStats.shaders++;
     }
     return *slot;
+}
+
+uint64_t knownConstants(const Program& program, const float (*registers)[4]) {
+    uint64_t known = 0;
+    unsigned at = 0;
+    for (const auto& c : program.constants) {
+        if (at >= 64) {
+            break;
+        }
+        const float* v = registers[c.reg];
+        const bool raw = c.kind == Uni::TevReg;  // The others always are from 0 to 1
+        const auto classify = [raw](float low, float high) -> uint64_t {
+            return low == 0.f && high == 0.f ? Generator::Zero : low == 1.f && high == 1.f ? Generator::One
+                   : raw && low >= 0.f && high <= 1.f ? Generator::Unit : Generator::Anything;
+        };
+        if (c.parts & 1) known |= classify(std::min({v[0], v[1], v[2]}), std::max({v[0], v[1], v[2]})) << at;
+        if (c.parts & 2) known |= classify(v[3], v[3]) << (at + 2);
+        at += 4;
+    }
+    return known;
+}
+
+const Program& findVariant(const Program& program, uint64_t known) {
+    for (const auto& [values, variant] : program.variants) {
+        if (values == known) {
+            return variant ? *variant : program;
+        }
+    }
+    static std::vector<std::unique_ptr<Program>> all;
+    const Program* found = nullptr;
+    if (program.vertexHash) {
+        auto made = std::make_unique<Program>();
+        made->fragment = program.fragment;
+        Generator generator{*program.config, program.info, program.replaceAlpha, 0, program.layout, {made->vertex}, {made->fragment, program.fragmentSize}};
+        generator.constants = program.constants;
+        generator.variant = true;
+        generator.knownValues = known;
+        generator.fragmentStage();
+        const uint64_t fragment = glslHash(GL_CG_FRAGMENT_SHADER_EXT, generator.glslFragment);
+        noteMissing(GL_CG_FRAGMENT_SHADER_EXT, fragment, generator.glslFragment);
+        if (binaries.contains(fragment) && generator.fs.size == program.fragmentSize) {
+            static const std::string none;
+            const GLuint vs = findStage(GL_CG_VERTEX_SHADER_EXT, none, program.vertexHash, false);
+            const GLuint fs = findStage(GL_CG_FRAGMENT_SHADER_EXT, none, fragment, false);
+            if (vs && fs) {
+                made->layout = program.layout;
+                made->number = program.number;
+                complete(*made, vs, fs);
+                if (made->usable) found = all.emplace_back(std::move(made)).get();
+            }
+        }
+        frameStats.shaders++;
+    }
+    const_cast<Program&>(program).variants.emplace_back(known, found);
+    return found ? *found : program;
 }
 }  // namespace vita

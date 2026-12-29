@@ -920,11 +920,23 @@ void dGrass_packet_c::draw() {
                                   GX_DF_CLAMP, GX_AF_SPOT);
                     reg1.a = cut ? 0 : shine;
                     GFSetTevColorS10(GX_TEVREG1, reg1);
-                    LEAVES_BEGIN(tpl);
-                    GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
                     open = true;
+#ifdef __vita__
+                    if (!vitaLeafCopies)
+#endif
+                    {
+                        LEAVES_BEGIN(tpl);
+                        GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                    }
                 }
 
+#ifdef __vita__
+                if (vitaLeafCopies) {
+                    Mtx between;
+                    vitaAddLeaf(dusk::interp::lookup_replacement(blade->m_modelMtx, between) ? between : blade->m_modelMtx, blade_amb_color(blade, tevstr));
+                    continue;
+                }
+#endif
                 split_batch(emitted, LEAF_CORNERS(tpl));
 
                 Mtx interpMtx;
@@ -932,6 +944,16 @@ void dGrass_packet_c::draw() {
                 transform_positions(tpl, mp_pos, mtx, xfPos);
                 blade_emit(tpl, xfPos, mp_colors, blade_amb_color(blade, tevstr));
             }
+#ifdef __vita__
+            if (open && vitaLeafCopies) {
+                GXLoadPosMtxImm(j3dSys.getViewMtx(), GX_PNMTX0);
+                if (vitaDrawLeaves(tpl)) {
+                    blade_emit(tpl, mp_pos, mp_colors, {255, 255, 255, 255});
+                }
+                GXLoadPosMtxImm(identity, GX_PNMTX0);
+                open = false;
+            }
+#endif
             if (open) {
                 GXEnd();
                 LEAVES_END();
@@ -1382,8 +1404,253 @@ static f32 checkGroundY(cXyz& param_0) {
     return temp_f31;
 }
 
+#ifdef __vita__
+// Vita (from DuskOnVita, patch 85): fast=, leaves-update (switch "leaves-update" of
+// platforms/vita/src/fast_actors.hpp), also for d_flower.inc. The original update builds all the
+// sway matrices each tick (112 for the grass, 72 for the flowers) though the blades use a few of
+// them, and the matrix of every blade in view even in a tick that is not shown. The matrices are
+// read here and by the painter only. On, a sway matrix is built when the first blade uses it, and
+// the blades' matrices are left out of a tick that another tick follows before the paint, whose
+// update builds them again; the culling bits, ground heights, spins and timers change as before, and
+// the matrix stack is left as the original leaves it.
+#include "d/d_menu_window.h"
+#include "helpers/vita_jobs.h"
+#include "dusk/game_clock.h"
+#include <cstdlib>
+extern "C" int twv_vita_fast_actor_mode(int which);
+extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+static constexpr int TwvFastLeavesUpdate = 14; // FastLeavesUpdate
+
+static int twv_leaves_update_mode() {
+    // Frame interpolation records every matrix by itself.
+    return dusk::game_clock::g_frameTiming.interpolating ?
+               0 :
+               twv_vita_fast_actor_mode(TwvFastLeavesUpdate);
+}
+static bool twv_leaves_unseen() {
+    return vita::moreSteps && !dMw_isCapturePending();
+}
+
+// The sway matrices of one update, each built at its first use.
+template <class Anm, int Count>
+struct TwvSway {
+    Anm* anm;
+    u32 built[(Count + 31) / 32] = {};
+    explicit TwvSway(Anm* first) : anm(first) {}
+    void build(int i) {
+        mDoMtx_stack_c::YrotS(anm[i].m_angY);
+        mDoMtx_stack_c::XrotM(anm[i].m_angX);
+        mDoMtx_stack_c::YrotM(-anm[i].m_angY);
+        cMtx_copy(mDoMtx_stack_c::get(), anm[i].m_animMtx);
+        built[i >> 5] |= 1u << (i & 31);
+    }
+    MtxP get(int i, const cXyz& pos) {
+        if ((built[i >> 5] >> (i & 31) & 1) == 0) {
+            build(i);
+        }
+        MtxP mtx = anm[i].m_animMtx;
+        mtx[0][3] = pos.x;
+        mtx[1][3] = pos.y;
+        mtx[2][3] = pos.z;
+        return mtx;
+    }
+};
+
+// Verify: the packet's leaves, sway states and spins before and after the fast update, which runs
+// first; the original then runs from the same start, for the game.
+template <class Leaf, int Leaves, class Anm, int Anms>
+struct TwvLeavesCheck {
+    struct Copy {
+        u8 leaves[Leaves * sizeof(Leaf)];
+        u8 anms[Anms * sizeof(Anm)];
+        s16 spins[Leaves];
+        Mtx stack;
+    };
+    Copy* before = NULL;
+    Copy* fast = NULL;
+
+    bool ready() {
+        if (before == NULL) {
+            before = static_cast<Copy*>(malloc(2 * sizeof(Copy)));
+            fast = before != NULL ? before + 1 : NULL;
+        }
+        return before != NULL;
+    }
+    static void take(Copy* to, const Leaf* leaves, const Anm* anms, const s16* spins) {
+        memcpy(to->leaves, static_cast<const void*>(leaves), sizeof to->leaves);
+        memcpy(to->anms, static_cast<const void*>(anms), sizeof to->anms);
+        if (spins != NULL) {
+            memcpy(to->spins, spins, sizeof to->spins);
+        }
+        cMtx_copy(mDoMtx_stack_c::get(), to->stack);
+    }
+    void putBack(Leaf* leaves, Anm* anms, s16* spins) const {
+        memcpy(static_cast<void*>(leaves), before->leaves, sizeof before->leaves);
+        memcpy(static_cast<void*>(anms), before->anms, sizeof before->anms);
+        if (spins != NULL) {
+            memcpy(spins, before->spins, sizeof before->spins);
+        }
+        cMtx_copy(before->stack, mDoMtx_stack_c::get());
+    }
+    // inView: the leaf's matrix was built this tick.
+    template <class InView>
+    bool differs(const Leaf* leaves, const Anm* anms, const s16* spins, bool unseen, InView inView) const {
+        const Leaf* const made = reinterpret_cast<const Leaf*>(fast->leaves);
+        const size_t head = offsetof(Leaf, m_modelMtx);
+        bool wrong = memcmp(mDoMtx_stack_c::get(), fast->stack, sizeof(Mtx)) != 0;
+        for (int i = 0; i < Leaves; i++) {
+            wrong |= memcmp(static_cast<const void*>(&made[i]), &leaves[i], head) != 0 ||
+                     made[i].mp_next != leaves[i].mp_next;
+            if (!unseen && inView(leaves[i])) {
+                wrong |= memcmp(made[i].m_modelMtx, leaves[i].m_modelMtx, sizeof(Mtx)) != 0;
+            }
+        }
+        const Anm* const sways = reinterpret_cast<const Anm*>(fast->anms);
+        for (int i = 0; i < Anms; i++) {
+            wrong |= sways[i].m_state != anms[i].m_state || sways[i].m_angY != anms[i].m_angY ||
+                     sways[i].m_angX != anms[i].m_angX;
+        }
+        return wrong || (spins != NULL && memcmp(fast->spins, spins, sizeof fast->spins) != 0);
+    }
+};
+
+static s16 sTwvGrassSpin[1500]; // update()'s mAngleZ
+static TwvLeavesCheck<dGrass_data_c, 1500, dGrass_anm_c, 112> sTwvGrassCheck;
+
+// One blade's matrix, on the matrix stack, as update() builds it.
+static void twv_grass_blade(int i, const dGrass_data_c* data_p, TwvSway<dGrass_anm_c, 112>& sway,
+                            s16 spin, bool spins) {
+    if (data_p->field_0x02 >= 0) {
+        f32 temp_f2 = (((s16)data_p->m_pos.x * 3535) & 0xFFF) / 4096.0f;
+        temp_f2 = (temp_f2 + ((((s16)data_p->m_pos.z * 3535) & 0xFFF) / 4096.0f)) / 2;
+
+        f32 var_f31;
+        f32 var_f30;
+        if (data_p->field_0x05 >= 10) {
+            var_f31 = temp_f2 * 0.39999998f + 0.6f;
+            var_f30 = temp_f2 * 0.3f + 0.7f;
+        } else {
+            var_f31 = temp_f2 * 0.3f + 0.7f;
+            var_f30 = (temp_f2 * 0.3f + 0.7f) * 0.8f;
+        }
+
+        mDoMtx_stack_c::copy(sway.get(data_p->field_0x02, data_p->m_pos));
+
+        if (data_p->field_0x05 >= 7 && data_p->field_0x05 <= 9) {
+            mDoMtx_stack_c::ZrotM(spin);
+            mDoMtx_stack_c::scaleM(var_f31, var_f30 - 0.22f, var_f31);
+            mDoMtx_stack_c::ZrotM(-spin);
+        } else {
+            if (data_p->field_0x05 >= 10 && spins) {
+                mDoMtx_stack_c::ZrotM(spin);
+            }
+
+            mDoMtx_stack_c::scaleM(var_f31, var_f30, var_f31);
+
+            if (data_p->field_0x05 >= 10 && spins) {
+                mDoMtx_stack_c::ZrotM(-spin);
+            }
+
+            if (data_p->field_0x05 >= 10) {
+                mDoMtx_stack_c::scaleM(2.0f, (i & 3) * 0.1f + 0.64f, 2.0f);
+            }
+        }
+    } else {
+        mDoMtx_stack_c::transS(data_p->m_pos.x, data_p->m_pos.y, data_p->m_pos.z);
+        mDoMtx_stack_c::YrotM(i * 3535);
+
+        if (data_p->field_0x02 < -2) {
+            mDoMtx_stack_c::scaleM(1.0f, -data_p->field_0x02 / 40.0f, 1.0f);
+        }
+
+        f32 scale = ((((s16)data_p->m_pos.x * 3535) & 0xFFF) / 4096.0f) * 0.3f + 0.7f;
+        mDoMtx_stack_c::scaleM(scale, scale, scale);
+    }
+}
+
+// update() without its last call. unseen: the blades' matrices are not built.
+static void twv_grass_update(dGrass_packet_c* packet, bool unseen) {
+    TwvSway<dGrass_anm_c, 112> sway(packet->getAnm());
+    dGrass_data_c* const leaves = packet->getData();
+    const bool spins = memcmp(dComIfGp_getStartStageName(), "D_MN54", 6) != 0;
+    const f32 wind = dKyw_get_wind_pow() * dKyw_get_wind_pow() * dKyw_get_wind_pow();
+
+    int settled = 0;
+    int last = -1; // the last blade in view, and its spin before this tick's step
+    s16 lastSpin = 0;
+
+    cXyz center;
+    f32 far = mDoLib_clipper::getFar();
+    mDoLib_clipper::changeFar(far * 1.6363636f);
+
+    for (int i = 0; i < 1500; i++) {
+        dGrass_data_c* const data_p = &leaves[i];
+        if (data_p->m_state == 0) {
+            continue;
+        }
+        if (data_p->m_state == 1 && settled < 30) {
+            data_p->m_pos.y = checkGroundY(data_p->m_pos);
+            data_p->m_state = 2;
+            settled++;
+        }
+
+        center.set(data_p->m_pos.x, data_p->m_pos.y + 260.0f, data_p->m_pos.z);
+        if (mDoLib_clipper::clip(j3dSys.getViewMtx(), center, 260.0f)) {
+            cLib_onBit<u8>(data_p->field_0x01, 2);
+            continue;
+        }
+        cLib_offBit<u8>(data_p->field_0x01, 2);
+
+        s16& spin = sTwvGrassSpin[i];
+        if (data_p->field_0x02 >= 0 && g_env_light.light_init_timer == 1) {
+            spin = 0;
+        }
+        last = i;
+        lastSpin = spin;
+        if (!unseen) {
+            twv_grass_blade(i, data_p, sway, spin, spins);
+            cMtx_copy(mDoMtx_stack_c::get(), data_p->m_modelMtx);
+        }
+        if (data_p->field_0x02 >= 0) {
+            if (data_p->field_0x05 >= 7 && data_p->field_0x05 <= 9) {
+                s16 ang = ((i + 1) & 0xF) * 5.0f + 162.0f;
+                spin += ang;
+            } else if (data_p->field_0x05 >= 10 && spins) {
+                spin += (int)((((i + 1) & 0xF) * 25.0f + 3200.0f) * wind);
+            }
+        }
+    }
+
+    if (last < 0) {
+        sway.build(111);
+    } else if (unseen) {
+        twv_grass_blade(last, &leaves[last], sway, lastSpin, spins);
+    }
+    mDoLib_clipper::resetFar();
+}
+#endif
+
 void dGrass_packet_c::update() {
+#ifdef __vita__
+    s16(&mAngleZ)[1500] = sTwvGrassSpin;
+    const int twvMode = twv_leaves_update_mode();
+    const bool twvUnseen = twvMode != 0 && twv_leaves_unseen();
+    if (twvMode == 1) {
+        twv_grass_update(this, twvUnseen);
+        twv_vita_fast_actor_count(TwvFastLeavesUpdate, twvUnseen ? 2 : 1, -1);
+        dComIfGd_getListPacket()->entryImm(this, 0);
+        return;
+    }
+    const bool twvCheck = twvMode == 2 && sTwvGrassCheck.ready();
+    if (twvCheck) {
+        sTwvGrassCheck.take(sTwvGrassCheck.before, m_data, m_anm, mAngleZ);
+        twv_grass_update(this, twvUnseen);
+        sTwvGrassCheck.take(sTwvGrassCheck.fast, m_data, m_anm, mAngleZ);
+        sTwvGrassCheck.putBack(m_data, m_anm, mAngleZ);
+    }
+#else
     static s16 mAngleZ[1500];
+#endif
 
     dGrass_anm_c* anm_p = getAnm();
     for (int i = 0; i < 112; i++) {
@@ -1503,6 +1770,15 @@ void dGrass_packet_c::update() {
     }
 
     mDoLib_clipper::resetFar();
+#ifdef __vita__
+    if (twvCheck) {
+        twv_vita_fast_actor_count(
+            TwvFastLeavesUpdate, 0,
+            sTwvGrassCheck.differs(m_data, m_anm, mAngleZ, twvUnseen, [](const dGrass_data_c& leaf) {
+                return leaf.m_state != 0 && (leaf.field_0x01 & 2) == 0;
+            }));
+    }
+#endif
     dComIfGd_getListPacket()->entryImm(this, 0);
 }
 

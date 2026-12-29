@@ -189,6 +189,9 @@ public:
     virtual int entry(J3DDrawBuffer*);
     virtual void draw();
     virtual ~J3DPacket() {}
+#ifdef __vita__
+    virtual bool isSolid() const { return false; }  // Hides everything behind it: no blending, and it writes its depth
+#endif
 
 public:
     /* 0x04 */ J3DPacket* mpNextPacket;
@@ -315,6 +318,9 @@ public:
     virtual ~J3DMatPacket();
     virtual int entry(J3DDrawBuffer*);
     virtual void draw();
+#ifdef __vita__
+    virtual bool isSolid() const;
+#endif
 
 public:
     /* 0x28 */ J3DShapePacket* mpInitShapePacket;

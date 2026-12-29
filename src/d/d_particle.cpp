@@ -1359,9 +1359,25 @@ void dPa_control_c::calcMenu() {
     }
 }
 
+#ifdef __vita__
+namespace vita {
+extern int fastMode;
+bool particlesFollow = false;  // Another group is drawn right after this one
+}
+#endif
+
 void dPa_control_c::draw(JPADrawInfo* param_0, u8 param_1) {
     ZoneScoped;
     if (mEmitterMng != NULL) {
+#ifdef __vita__
+        // The next group sets everything again, only the fog may stay
+        if (vita::particlesFollow && vita::fastMode != 0 && mEmitterMng->isEmpty(param_1)) {
+            if (param_1 >= 6 && param_1 <= 11) {
+                dKy_GxFog_set();
+            }
+            return;
+        }
+#endif
         j3dSys.reinitGX();
         dKy_setLight_again();
 

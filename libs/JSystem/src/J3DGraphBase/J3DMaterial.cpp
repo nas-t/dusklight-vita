@@ -250,10 +250,26 @@ void J3DMaterial::patch() {
     j3dSys.getMatPacket()->endPatch();
 }
 
+#ifdef __vita__
+#include <algorithm>
+#include <cstring>
+extern "C" int twv_vita_fast_actor_mode(int which);
+extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+extern "C" { unsigned char twv_fast_gd_blocks = 0; }  // 1 while a diff may use them, see J3DMatBlock.cpp
+#endif
+
 void J3DMaterial::diff(u32 diffFlags) {
     if (j3dSys.getMatPacket()->isEnabled_Diff()) {
         j3dSys.getMatPacket()->beginDiff();
 
+#ifdef __vita__
+        // Lights and fog are the same for all materials of a model: copied from the last ones (from DuskOnVita, patch 83)
+        const int fast = twv_vita_fast_actor_mode(12);
+        const u32 start = GDGetCurrOffset();
+        u32 fastSize = 0;
+        for (int round = fast == 2 ? 0 : 1; round < 2; round++) {
+            twv_fast_gd_blocks = fast == 1 || round == 0;
+#endif
         mTevBlock->diff(diffFlags);
         mIndBlock->diff(diffFlags);
         mPEBlock->diff(diffFlags);
@@ -263,6 +279,19 @@ void J3DMaterial::diff(u32 diffFlags) {
         }
         mTexGenBlock->diff(diffFlags);
         mColorBlock->diff(diffFlags);
+#ifdef __vita__
+            static u8 fastBytes[0x2000];
+            if (fast == 2 && round == 0) {
+                fastSize = GDGetCurrOffset() - start;
+                std::memcpy(fastBytes, __GDCurrentDL->start + start, std::min<u32>(fastSize, sizeof(fastBytes)));
+                GDSetCurrOffset(start);
+            } else if (fast == 2) {
+                twv_vita_fast_actor_count(12, 0, fastSize != GDGetCurrOffset() - start ||
+                    std::memcmp(fastBytes, __GDCurrentDL->start + start, std::min<u32>(fastSize, sizeof(fastBytes))) != 0);
+            }
+        }
+        twv_fast_gd_blocks = 0;
+#endif
 
         j3dSys.getMatPacket()->endDiff();
     }

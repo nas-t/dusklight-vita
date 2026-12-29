@@ -80,7 +80,15 @@ cBgW::~cBgW() {
     FreeArea();
 }
 
+#ifdef __vita__
+// Vita (from DuskOnVita, patch 91, d_bg_s.cpp): this ground's root box changed, or is no longer one.
+void twv_bg_box_moved(dBgW_Base* bgw, bool boxed);
+#endif
+
 void cBgW::FreeArea() {
+#ifdef __vita__
+    twv_bg_box_moved(this, false);
+#endif
     pm_tri = NULL;
     pm_rwg = NULL;
     pm_node_tree = NULL;
@@ -376,6 +384,9 @@ void cBgW::MakeNodeTreeGrpRp(int g) {
 }
 
 void cBgW::MakeNodeTree() {
+#ifdef __vita__
+    twv_bg_box_moved(this, false);
+#endif
     if (pm_vtx_tbl == NULL) {
         for (int i = 0; i < pm_bgd->m_g_num; i++) {
             if (pm_bgd->m_g_tbl[i].m_parent == 0xFFFF) {
@@ -392,6 +403,9 @@ void cBgW::MakeNodeTree() {
             if (pm_bgd->m_g_tbl[i].m_parent == 0xFFFF) {
                 m_rootGrpIdx = i;
                 MakeNodeTreeGrpRp(i);
+#ifdef __vita__
+                twv_bg_box_moved(this, true);
+#endif
                 return;
             }
         }
@@ -413,6 +427,9 @@ bool cBgW::Set(cBgD_t* pbgd, u32 flags, Mtx* pbase_mtx) {
     ASSERT_SOLDHEAP();
     #endif
 
+#ifdef __vita__
+    twv_bg_box_moved(this, false);
+#endif
     mFlags = GLOBAL_e;
     pm_vtx_tbl = NULL;
     pm_tri = NULL;

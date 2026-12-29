@@ -98,6 +98,11 @@ void J3DJointTree::findImportantMtxIndex() {
     }
 }
 
+#ifdef __vita__
+extern s16 twv_calc_last_joint; // J3DJoint.cpp (patch 0097 of DuskOnVita)
+void twvWalkToLastJoint(J3DJoint* root);
+#endif
+
 void J3DJointTree::calc(J3DMtxBuffer* pMtxBuffer, Vec const& scale, f32 const (&mtx)[3][4]) {
     J3D_ASSERT_NULLPTR(217, pMtxBuffer != NULL);
     getBasicMtxCalc()->init(scale, mtx);
@@ -108,6 +113,12 @@ void J3DJointTree::calc(J3DMtxBuffer* pMtxBuffer, Vec const& scale, f32 const (&
         return;
 
     root->setCurrentMtxCalc(getBasicMtxCalc());
+#ifdef __vita__
+    if (twv_calc_last_joint >= 0) {
+        twvWalkToLastJoint(root);
+        return;
+    }
+#endif
     root->recursiveCalc();
 }
 

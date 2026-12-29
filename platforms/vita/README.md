@@ -1,7 +1,7 @@
 # Dusklight for the PS Vita
 
 A port of Dusklight (upstream state: `cc279a3`) to the PS Vita with a GX renderer of its own on top of
-[vitaGL2](https://github.com/nas-t/vitaGL2). It renders in 960x544 and reaches 25 to 30 pictures per second in most places.
+[vitaGL2](https://github.com/nas-t/vitaGL2). It renders in 960x544, without upscaling, and reaches 30 pictures per second in most places; big fights can fall to 22.
 Where the GPU has time left, it adds ambient occlusion and finer shadows. On request it instead shows 60 pictures per second where the Vita is fast enough, mostly in small rooms and caves: the game still calculates 30 steps per second, and
 Dusklight's own interpolation adds a picture between them.
 
@@ -19,6 +19,18 @@ No game data is included. The game needs a disc image of your own.
 | `patches/vitaGL2.patch` | How the copy of vitaGL2 used here differs from its commit `c93c1ad` (timing, log, render targets) |
 
 Changes to the game itself are inside `#ifdef __vita__`.
+
+## Speed
+
+Everything is drawn in 960x544, without upscaling. What makes the game faster gives the same result as the original code:
+
+- Many calculations of the game have a shorter way to the same numbers. A large part of them comes from
+  [DuskOnVita](https://github.com/NathanKneT/DuskOnVita) by Nathan Rihet and contributors, under the MIT license
+  (`include/helpers/duskonvita/LICENSE`). `fast=0` in `args.txt` turns them off, and `fast=2` calculates both ways and writes to
+  the log how often they differ.
+- The GPU copies grass and flowers itself, and the rooms of the small map are kept as a picture.
+- Most materials have constants that are 0 or 1. For them there are shorter shaders in `vsc.bin`. One that is missing is written to
+  `vsc_missing.bin`, and the ordinary shader stays in use.
 
 ## Building
 

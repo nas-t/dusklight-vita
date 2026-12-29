@@ -31,6 +31,7 @@ void decode_leaf_template(const u8* dl, u32 size, LeafTemplate& out);
 
 #ifdef __vita__
 #include <arm_neon.h>
+#include <dolphin/gx/GXStruct.h>
 #include <dolphin/mtx.h>
 
 void vitaWriteFifo(const void* data, uint32_t size);
@@ -38,6 +39,21 @@ u8* vitaReserveFifo(uint32_t size);  // To be filled at once
 // Until the end, every draw consists of copies of this template: only the unique corners, one copy after the other
 void vitaBeginLeaves(const batch::LeafTemplate& tpl);
 void vitaEndLeaves();
+
+// Or the GPU makes the copies (the idea is from DuskOnVita, patch 107)
+struct LeafCopy {
+    Mtx matrix;
+    GXColor color;
+};
+extern bool vitaLeafCopies;
+void vitaAddLeaf(const Mtx matrix, GXColor color);
+// Draws the added ones. The unique corners must follow in the vertex format 1
+bool vitaDrawLeaves(const batch::LeafTemplate& tpl);
+
+// Keeps the picture that the current frame buffer has now, or fills the frame buffer with the kept one (the map)
+void vitaMapPicture(bool keep);
+// What follows in this picture most likely has no depth test, so the depths need not be loaded
+void vitaNoMoreDepths();
 
 inline void vitaPutPosition(u8* out, const Vec& p) {
     vst1_u8(out, vrev32_u8(vld1_u8(reinterpret_cast<const u8*>(&p))));

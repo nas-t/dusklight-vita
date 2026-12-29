@@ -21,11 +21,193 @@ index 8a3d428..e0e05ae 100644
  
    SET_REG_FIELD(0, __gx->cpTex, 1, 11, clear != GX_FALSE);
    SET_REG_FIELD(0, __gx->cpTex, 1, 14, 0);
+diff --git a/lib/dolphin/gx/GXGeometry.cpp b/lib/dolphin/gx/GXGeometry.cpp
+index fc0e27e..ddc069a 100644
+--- a/lib/dolphin/gx/GXGeometry.cpp
++++ b/lib/dolphin/gx/GXGeometry.cpp
+@@ -224,14 +224,11 @@ void GXSetArray(GXAttr attr, const void* data, u32 size, u8 stride, bool le) {
+ 
+   assert((cpIdx & ~0xF) == 0);
+ 
+-  // Write array base
+-  GX_WRITE_AURORA(GX_AURORA_LOAD_ARRAYBASE | cpIdx);
+-  GX_WRITE_U64(reinterpret_cast<u64>(data));
+-  GX_WRITE_U32(size);
+-  GX_WRITE_U8(le ? 1 : 0);
+-
+-  // Write array stride
+-  GX_WRITE_CP_REG(CP_REG_ARRAYSTRIDE_ID | cpIdx, stride);
++  // Write array base, then array stride
++  aurora::gx::fifo::write_values(static_cast<u8>(GX_AURORA), static_cast<u16>(GX_AURORA_LOAD_ARRAYBASE | cpIdx),
++                                 reinterpret_cast<u64>(data), size, static_cast<u8>(le ? 1 : 0),
++                                 static_cast<u8>(GX_LOAD_CP_REG), static_cast<u8>(CP_REG_ARRAYSTRIDE_ID | cpIdx),
++                                 static_cast<u32>(stride));
+ }
+ 
+ void GXSetTexCoordGen2(GXTexCoordID dst, GXTexGenType type, GXTexGenSrc src, u32 mtx, GXBool normalize, u32 postMtx) {
+diff --git a/lib/dolphin/gx/GXLighting.cpp b/lib/dolphin/gx/GXLighting.cpp
+index 4a88255..5f17ac7 100644
+--- a/lib/dolphin/gx/GXLighting.cpp
++++ b/lib/dolphin/gx/GXLighting.cpp
+@@ -1,3 +1,4 @@
++#include <bit>
+ #include "gx.hpp"
+ #include "__gx.h"
+ 
+@@ -131,7 +132,7 @@ void GXInitLightColor(GXLightObj* light_, GXColor col) {
+ }
+ 
+ void GXLoadLightObjImm(GXLightObj* light_, GXLightID id) {
+-  u32 idx = std::log2<u32>(id);
++  u32 idx = std::bit_width(static_cast<u32>(id) | 1u) - 1;
+   auto* light = reinterpret_cast<const GXLightObj_*>(light_);
+ 
+   // XF bulk write: 16 values at light base address
+@@ -143,30 +144,10 @@ void GXLoadLightObjImm(GXLightObj* light_, GXLightID id) {
+   u32 colorPacked = (static_cast<u32>(light->color.r) << 24) | (static_cast<u32>(light->color.g) << 16) |
+                     (static_cast<u32>(light->color.b) << 8) | static_cast<u32>(light->color.a);
+ 
+-  GX_WRITE_U8(0x10);
+-  GX_WRITE_U32(reg);
+-  // Padding (3 u32s)
+-  GX_WRITE_U32(0);
+-  GX_WRITE_U32(0);
+-  GX_WRITE_U32(0);
+-  // Color
+-  GX_WRITE_U32(colorPacked);
+-  // Cosine attenuation (a0, a1, a2)
+-  GX_WRITE_F32(light->a0);
+-  GX_WRITE_F32(light->a1);
+-  GX_WRITE_F32(light->a2);
+-  // Distance attenuation (k0, k1, k2)
+-  GX_WRITE_F32(light->k0);
+-  GX_WRITE_F32(light->k1);
+-  GX_WRITE_F32(light->k2);
+-  // Position (px, py, pz)
+-  GX_WRITE_F32(light->px);
+-  GX_WRITE_F32(light->py);
+-  GX_WRITE_F32(light->pz);
+-  // Direction (nx, ny, nz)
+-  GX_WRITE_F32(light->nx);
+-  GX_WRITE_F32(light->ny);
+-  GX_WRITE_F32(light->nz);
++  // 3 words of padding, the colour, the cosine attenuation, the distance attenuation, the position, the direction
++  aurora::gx::fifo::write_values(u8{0x10}, reg, u32{0}, u32{0}, u32{0}, colorPacked, light->a0, light->a1, light->a2,
++                                 light->k0, light->k1, light->k2, light->px, light->py, light->pz, light->nx, light->ny,
++                                 light->nz);
+ }
+ 
+ void GXSetChanAmbColor(GXChannelID id, GXColor color) {
+diff --git a/lib/dolphin/gx/GXTexture.cpp b/lib/dolphin/gx/GXTexture.cpp
+index 04f97f5..e5210d7 100644
+--- a/lib/dolphin/gx/GXTexture.cpp
++++ b/lib/dolphin/gx/GXTexture.cpp
+@@ -78,16 +78,11 @@ void init_texobj_common(GXTexObj_& obj, const void* data, u16 width, u16 height,
+ }
+ 
+ void emit_loaded_texobj_metadata(const GXTexObj_& obj, GXTexMapID id) {
+-  GX_WRITE_AURORA(GX_AURORA_LOAD_TEXOBJ);
+-  GX_WRITE_U8(static_cast<u8>(id));
+-  GX_WRITE_U64(reinterpret_cast<u64>(obj.data));
+-  GX_WRITE_U32(obj.width());
+-  GX_WRITE_U32(obj.height());
+-  GX_WRITE_U32(obj.format());
+-  GX_WRITE_U32(static_cast<u32>(obj.tlut));
+-  GX_WRITE_U8(static_cast<u8>(obj.has_mips()));
+-  GX_WRITE_U32(obj.texObjId);
+-  GX_WRITE_U32(obj.texDataVersion);
++  aurora::gx::fifo::write_values(
++      static_cast<u8>(GX_AURORA), static_cast<u16>(GX_AURORA_LOAD_TEXOBJ), static_cast<u8>(id),
++      reinterpret_cast<u64>(obj.data), static_cast<u32>(obj.width()), static_cast<u32>(obj.height()),
++      static_cast<u32>(obj.format()), static_cast<u32>(obj.tlut), static_cast<u8>(obj.has_mips()),
++      static_cast<u32>(obj.texObjId), static_cast<u32>(obj.texDataVersion));
+ }
+ 
+ void emit_loaded_tlut_metadata(const GXTlutObj_& obj, u32 idx) {
+@@ -215,12 +210,9 @@ void GXLoadTexObj(GXTexObj* obj_, GXTexMapID id) {
+   SET_REG_FIELD(0, image2, 8, 24, GXTexImage2Ids[id]);
+   SET_REG_FIELD(0, obj->image3, 8, 24, GXTexImage3Ids[id]);
+ 
+-  GX_WRITE_RAS_REG(obj->mode0);
+-  GX_WRITE_RAS_REG(obj->mode1);
+-  GX_WRITE_RAS_REG(obj->image0);
+-  GX_WRITE_RAS_REG(image1);
+-  GX_WRITE_RAS_REG(image2);
+-  GX_WRITE_RAS_REG(obj->image3);
++  constexpr u8 bp = 0x61;
++  aurora::gx::fifo::write_values(bp, u32{obj->mode0}, bp, u32{obj->mode1}, bp, u32{obj->image0}, bp, image1, bp, image2,
++                                 bp, u32{obj->image3});
+ 
+   if ((obj->flags & 2) == 0) {
+     u32 tlut = 0;
+diff --git a/lib/dolphin/gx/GXTransform.cpp b/lib/dolphin/gx/GXTransform.cpp
+index f443204..22e7fe8 100644
+--- a/lib/dolphin/gx/GXTransform.cpp
++++ b/lib/dolphin/gx/GXTransform.cpp
+@@ -57,11 +57,7 @@ void GXLoadPosMtxImm(const void* mtx_, u32 id) {
+   CHECK(id >= GX_PNMTX0 && id <= GX_PNMTX9, "invalid pn mtx {}", static_cast<int>(id));
+   const auto* mtx = reinterpret_cast<const f32*>(mtx_);
+ 
+-  GX_WRITE_U8(0x10);
+-  GX_WRITE_U32((id * 4) | 0xB0000);
+-  for (int i = 0; i < 12; i++) {
+-    GX_WRITE_F32(mtx[i]);
+-  }
++  aurora::gx::fifo::write_xf_floats((id * 4) | 0xB0000, mtx, 12);
+ }
+ 
+ void GXLoadPosMtxIndx(u16 mtxIndx, u32 id) {
+@@ -76,18 +72,9 @@ void GXLoadNrmMtxImm(const void* mtx_, u32 id) {
+   CHECK(id >= GX_PNMTX0 && id <= GX_PNMTX9, "invalid pn mtx {}", static_cast<int>(id));
+   const auto* mtx = reinterpret_cast<const f32*>(mtx_);
+ 
+-  GX_WRITE_U8(0x10);
+-  GX_WRITE_U32((id * 3 + 0x400) | 0x80000);
+   // Write 3x3 from 3x4 matrix (skip translation column)
+-  GX_WRITE_F32(mtx[0]);
+-  GX_WRITE_F32(mtx[1]);
+-  GX_WRITE_F32(mtx[2]);
+-  GX_WRITE_F32(mtx[4]);
+-  GX_WRITE_F32(mtx[5]);
+-  GX_WRITE_F32(mtx[6]);
+-  GX_WRITE_F32(mtx[8]);
+-  GX_WRITE_F32(mtx[9]);
+-  GX_WRITE_F32(mtx[10]);
++  aurora::gx::fifo::write_values(u8{0x10}, static_cast<u32>((id * 3 + 0x400) | 0x80000), mtx[0], mtx[1], mtx[2],
++                                 mtx[4], mtx[5], mtx[6], mtx[8], mtx[9], mtx[10]);
+ }
+ 
+ void GXSetCurrentMtx(u32 id) {
+@@ -111,13 +98,7 @@ void GXLoadTexMtxImm(const void* mtx_, u32 id, GXTexMtxType type) {
+   u32 count = (type == GX_MTX2x4) ? 8 : 12;
+   u32 reg = addr | ((count - 1) << 16);
+ 
+-  GX_WRITE_U8(0x10);
+-  GX_WRITE_U32(reg);
+-
+-  const auto* mtx = reinterpret_cast<const f32*>(mtx_);
+-  for (u32 i = 0; i < count; i++) {
+-    GX_WRITE_F32(mtx[i]);
+-  }
++  aurora::gx::fifo::write_xf_floats(reg, reinterpret_cast<const f32*>(mtx_), count);
+ }
+ 
+ void GXSetViewport(float left, float top, float width, float height, float nearZ, float farZ) {
 diff --git a/lib/dolphin/gx/GXVert.cpp b/lib/dolphin/gx/GXVert.cpp
-index 789ed14..84a1394 100644
+index 789ed14..45583f2 100644
 --- a/lib/dolphin/gx/GXVert.cpp
 +++ b/lib/dolphin/gx/GXVert.cpp
-@@ -91,6 +91,11 @@ void GXEnd() {
+@@ -46,8 +46,7 @@ void GXBegin(GXPrimitive primitive, GXVtxFmt vtxFmt, u16 nVerts) {
+     sBeginSizeOffset = aurora::gx::fifo::get_buffer_size();
+     GX_WRITE_U32(0);
+   } else {
+-    GX_WRITE_U8(drawCmd);
+-    GX_WRITE_U16(nVerts);
++    aurora::gx::fifo::write_values(drawCmd, nVerts);
+   }
+ 
+   post_begin(nVerts);
+@@ -91,59 +90,49 @@ void GXEnd() {
    }
  }
  
@@ -35,8 +217,247 @@ index 789ed14..84a1394 100644
 +extern "C" {
 +#endif
  void GXPosition3f32(f32 x, f32 y, f32 z) {
-   GX_WRITE_F32(x);
-   GX_WRITE_F32(y);
+-  GX_WRITE_F32(x);
+-  GX_WRITE_F32(y);
+-  GX_WRITE_F32(z);
++  aurora::gx::fifo::write_values(static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(z));
+ }
+ 
+ void GXPosition3u16(u16 x, u16 y, u16 z) {
+-  GX_WRITE_U16(x);
+-  GX_WRITE_U16(y);
+-  GX_WRITE_U16(z);
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(z));
+ }
+ 
+ void GXPosition3s16(s16 x, s16 y, s16 z) {
+-  GX_WRITE_U16(static_cast<u16>(x));
+-  GX_WRITE_U16(static_cast<u16>(y));
+-  GX_WRITE_U16(static_cast<u16>(z));
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(z));
+ }
+ 
+ void GXPosition3u8(u8 x, u8 y, u8 z) {
+-  GX_WRITE_U8(x);
+-  GX_WRITE_U8(y);
+-  GX_WRITE_U8(z);
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y), static_cast<u8>(z));
+ }
+ 
+ void GXPosition3s8(s8 x, s8 y, s8 z) {
+-  GX_WRITE_U8(static_cast<u8>(x));
+-  GX_WRITE_U8(static_cast<u8>(y));
+-  GX_WRITE_U8(static_cast<u8>(z));
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y), static_cast<u8>(z));
+ }
+ 
+ void GXPosition2f32(f32 x, f32 y) {
+-  GX_WRITE_F32(x);
+-  GX_WRITE_F32(y);
++  aurora::gx::fifo::write_values(static_cast<f32>(x), static_cast<f32>(y));
+ }
+ 
+ void GXPosition2u16(u16 x, u16 y) {
+-  GX_WRITE_U16(x);
+-  GX_WRITE_U16(y);
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y));
+ }
+ 
+ void GXPosition2s16(s16 x, s16 y) {
+-  GX_WRITE_U16(static_cast<u16>(x));
+-  GX_WRITE_U16(static_cast<u16>(y));
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y));
+ }
+ 
+ void GXPosition2u8(u8 x, u8 y) {
+-  GX_WRITE_U8(x);
+-  GX_WRITE_U8(y);
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y));
+ }
+ 
+ void GXPosition2s8(s8 x, s8 y) {
+-  GX_WRITE_U8(static_cast<u8>(x));
+-  GX_WRITE_U8(static_cast<u8>(y));
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y));
+ }
+ 
+ void GXPosition1x16(u16 idx) { GX_WRITE_U16(idx); }
+@@ -151,21 +140,15 @@ void GXPosition1x16(u16 idx) { GX_WRITE_U16(idx); }
+ void GXPosition1x8(u8 idx) { GX_WRITE_U8(idx); }
+ 
+ void GXNormal3f32(f32 x, f32 y, f32 z) {
+-  GX_WRITE_F32(x);
+-  GX_WRITE_F32(y);
+-  GX_WRITE_F32(z);
++  aurora::gx::fifo::write_values(static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(z));
+ }
+ 
+ void GXNormal3s16(s16 x, s16 y, s16 z) {
+-  GX_WRITE_U16(static_cast<u16>(x));
+-  GX_WRITE_U16(static_cast<u16>(y));
+-  GX_WRITE_U16(static_cast<u16>(z));
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(z));
+ }
+ 
+ void GXNormal3s8(s8 x, s8 y, s8 z) {
+-  GX_WRITE_U8(static_cast<u8>(x));
+-  GX_WRITE_U8(static_cast<u8>(y));
+-  GX_WRITE_U8(static_cast<u8>(z));
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y), static_cast<u8>(z));
+ }
+ 
+ void GXNormal1x16(u16 index) { GX_WRITE_U16(index); }
+@@ -173,23 +156,16 @@ void GXNormal1x16(u16 index) { GX_WRITE_U16(index); }
+ void GXNormal1x8(u8 index) { GX_WRITE_U8(index); }
+ 
+ void GXColor4f32(f32 r, f32 g, f32 b, f32 a) {
+-  GX_WRITE_U8(static_cast<u8>(r * 255.0));
+-  GX_WRITE_U8(static_cast<u8>(g * 255.0));
+-  GX_WRITE_U8(static_cast<u8>(b * 255.0));
+-  GX_WRITE_U8(static_cast<u8>(a * 255.0));
++  aurora::gx::fifo::write_values(static_cast<u8>(r * 255.0), static_cast<u8>(g * 255.0), static_cast<u8>(b * 255.0),
++                                 static_cast<u8>(a * 255.0));
+ }
+ 
+ void GXColor4u8(u8 r, u8 g, u8 b, u8 a) {
+-  GX_WRITE_U8(r);
+-  GX_WRITE_U8(g);
+-  GX_WRITE_U8(b);
+-  GX_WRITE_U8(a);
++  aurora::gx::fifo::write_values(static_cast<u8>(r), static_cast<u8>(g), static_cast<u8>(b), static_cast<u8>(a));
+ }
+ 
+ void GXColor3u8(u8 r, u8 g, u8 b) {
+-  GX_WRITE_U8(r);
+-  GX_WRITE_U8(g);
+-  GX_WRITE_U8(b);
++  aurora::gx::fifo::write_values(static_cast<u8>(r), static_cast<u8>(g), static_cast<u8>(b));
+ }
+ 
+ void GXColor1u32(u32 clr) { GX_WRITE_U32(clr); }
+@@ -201,28 +177,23 @@ void GXColor1x16(u16 index) { GX_WRITE_U16(index); }
+ void GXColor1x8(u8 index) { GX_WRITE_U8(index); }
+ 
+ void GXTexCoord2f32(f32 s, f32 t) {
+-  GX_WRITE_F32(s);
+-  GX_WRITE_F32(t);
++  aurora::gx::fifo::write_values(static_cast<f32>(s), static_cast<f32>(t));
+ }
+ 
+ void GXTexCoord2u16(u16 s, u16 t) {
+-  GX_WRITE_U16(s);
+-  GX_WRITE_U16(t);
++  aurora::gx::fifo::write_values(static_cast<u16>(s), static_cast<u16>(t));
+ }
+ 
+ void GXTexCoord2s16(s16 s, s16 t) {
+-  GX_WRITE_U16(static_cast<u16>(s));
+-  GX_WRITE_U16(static_cast<u16>(t));
++  aurora::gx::fifo::write_values(static_cast<u16>(s), static_cast<u16>(t));
+ }
+ 
+ void GXTexCoord2u8(u8 s, u8 t) {
+-  GX_WRITE_U8(s);
+-  GX_WRITE_U8(t);
++  aurora::gx::fifo::write_values(static_cast<u8>(s), static_cast<u8>(t));
+ }
+ 
+ void GXTexCoord2s8(s8 s, s8 t) {
+-  GX_WRITE_U8(static_cast<u8>(s));
+-  GX_WRITE_U8(static_cast<u8>(t));
++  aurora::gx::fifo::write_values(static_cast<u8>(s), static_cast<u8>(t));
+ }
+ 
+ void GXTexCoord1f32(f32 s) { GX_WRITE_F32(s); }
+diff --git a/lib/dolphin/gx/__gx.h b/lib/dolphin/gx/__gx.h
+index 253fade..4ddf1e8 100644
+--- a/lib/dolphin/gx/__gx.h
++++ b/lib/dolphin/gx/__gx.h
+@@ -10,14 +10,11 @@
+ #define GX_WRITE_U32(ui) aurora::gx::fifo::write_u32(static_cast<uint32_t>(ui))
+ #define GX_WRITE_U64(ui) aurora::gx::fifo::write_u64(static_cast<uint64_t>(ui))
+ #define GX_WRITE_F32(f) aurora::gx::fifo::write_f32(static_cast<float>(f))
++// From DuskOnVita, patch aurora/0032 (MIT): the commands below move the write position once each (write_values).
+ 
+ // XF register write: opcode 0x10, address in XF space (0x1000+addr), then value
+-#define GX_WRITE_XF_REG(addr, value)                                                                                   \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(0x10);                                                                                                 \
+-    GX_WRITE_U32(0x1000 + (addr));                                                                                     \
+-    GX_WRITE_U32(value);                                                                                               \
+-  } while (0)
++#define GX_WRITE_XF_REG(addr, value) \
++  aurora::gx::fifo::write_values(u8{0x10}, static_cast<u32>(0x1000 + (addr)), static_cast<u32>(value))
+ 
+ // XF register write for u32 data (no address header - used in bulk writes)
+ #define GX_WRITE_XF_REG_2(addr, value)                                                                                 \
+@@ -32,36 +29,20 @@
+   } while (0)
+ 
+ // BP (RAS) register write: opcode 0x61, then 32-bit value (upper 8 bits = reg ID)
+-#define GX_WRITE_RAS_REG(value)                                                                                        \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(0x61);                                                                                                 \
+-    GX_WRITE_U32(value);                                                                                               \
+-  } while (0)
++#define GX_WRITE_RAS_REG(value) aurora::gx::fifo::write_values(u8{0x61}, static_cast<u32>(value))
+ 
+ // CP register write with base/stride tracking for indexed arrays
+ // GX_WRITE_SOME_REG2: CP array base address
+-#define GX_WRITE_SOME_REG2(a, b, c, addr)                                                                              \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(a);                                                                                                    \
+-    GX_WRITE_U8(b);                                                                                                    \
+-    GX_WRITE_U32(c);                                                                                                   \
+-  } while (0)
++#define GX_WRITE_SOME_REG2(a, b, c, addr) \
++  aurora::gx::fifo::write_values(static_cast<u8>(a), static_cast<u8>(b), static_cast<u32>(c))
+ 
+ // GX_WRITE_SOME_REG3: CP array stride
+-#define GX_WRITE_SOME_REG3(a, b, c, addr)                                                                              \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(a);                                                                                                    \
+-    GX_WRITE_U8(b);                                                                                                    \
+-    GX_WRITE_U32(c);                                                                                                   \
+-  } while (0)
++#define GX_WRITE_SOME_REG3(a, b, c, addr) \
++  aurora::gx::fifo::write_values(static_cast<u8>(a), static_cast<u8>(b), static_cast<u32>(c))
+ 
+ // GX_WRITE_SOME_REG4: generic CP register write (VCD, VAT, matrix index)
+-#define GX_WRITE_SOME_REG4(a, b, c, addr)                                                                              \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(a);                                                                                                    \
+-    GX_WRITE_U8(b);                                                                                                    \
+-    GX_WRITE_U32(c);                                                                                                   \
+-  } while (0)
++#define GX_WRITE_SOME_REG4(a, b, c, addr) \
++  aurora::gx::fifo::write_values(static_cast<u8>(a), static_cast<u8>(b), static_cast<u32>(c))
+ 
+ #define GET_REG_FIELD(reg, size, shift) (static_cast<int>(((reg) >> (shift)) & ((1 << (size)) - 1)))
+ 
+@@ -70,18 +51,11 @@
+     (reg) = ((u32)(reg) & ~(((1u << (size)) - 1) << (shift))) | ((u32)(val) << (shift));                               \
+   } while (0)
+ 
+-#define GX_WRITE_AURORA(cmd)     \
+-  do {                           \
+-    GX_WRITE_U8(GX_AURORA);      \
+-    GX_WRITE_U16(cmd);           \
+-  } while (0)
++#define GX_WRITE_AURORA(cmd) \
++  aurora::gx::fifo::write_values(static_cast<u8>(GX_AURORA), static_cast<u16>(cmd))
+ 
+-#define GX_WRITE_CP_REG(addr, value)  \
+-  do {                                \
+-  GX_WRITE_U8(GX_LOAD_CP_REG);        \
+-  GX_WRITE_U8(addr);                  \
+-  GX_WRITE_U32(value);                \
+-  } while (0)
++#define GX_WRITE_CP_REG(addr, value) \
++  aurora::gx::fifo::write_values(static_cast<u8>(GX_LOAD_CP_REG), static_cast<u8>(addr), static_cast<u32>(value))
+ 
+ // Shadow register struct
+ struct __GXData_struct {
 diff --git a/lib/dolphin/mtx/mtx.c b/lib/dolphin/mtx/mtx.c
 index ba2796d..60ae355 100644
 --- a/lib/dolphin/mtx/mtx.c
@@ -99,10 +520,18 @@ index b82bc31..d9ba2ee 100644
  
  void initialize();
 diff --git a/lib/gx/fifo.hpp b/lib/gx/fifo.hpp
-index 0d6a5d8..b654896 100644
+index 0d6a5d8..489942a 100644
 --- a/lib/gx/fifo.hpp
 +++ b/lib/gx/fifo.hpp
-@@ -35,7 +35,7 @@ void end_frame() noexcept;
+@@ -2,6 +2,7 @@
+ 
+ #include "../internal.hpp"
+ 
++#include <bit>
+ #include <cstring>
+ 
+ namespace aurora::gx::fifo {
+@@ -35,7 +36,7 @@ void end_frame() noexcept;
  // Out-of-line slow path: grows internal buffer then appends data
  void write_data_grow(const void* data, uint32_t length);
  
@@ -111,7 +540,7 @@ index 0d6a5d8..b654896 100644
    if (!detail::sInDisplayList)
      LIKELY {
        if (length <= detail::sBufferCapacity - detail::sBufferSize)
-@@ -52,7 +52,7 @@ inline void write_data(const void* data, const uint32_t length) {
+@@ -52,7 +53,7 @@ inline void write_data(const void* data, const uint32_t length) {
    }
  }
  
@@ -120,6 +549,76 @@ index 0d6a5d8..b654896 100644
    if (!detail::sInDisplayList)
      LIKELY {
        if (detail::sBufferSize < detail::sBufferCapacity)
+@@ -87,6 +88,69 @@ inline void write_f32(const float val) {
+   write_data(&out, sizeof(out));
+ }
+ 
++// From DuskOnVita, patch aurora/0032 (MIT): the values of one command, big-endian and in order, with one check and
++// one move of the write position. write_u8 and the others load and move it for every value, and a
++// byte store makes the compiler load it again. Same bytes; a display list or a buffer that would have
++// to grow takes the writers above, one value at a time.
++template <typename T>
++ALWAYS_INLINE void store_be(uint8_t* out, const T val) {
++  auto bits = std::bit_cast<typename uint_of_size<sizeof(T)>::type>(val);
++  if constexpr (sizeof(T) > 1) {
++    bits = bswap(bits);
++  }
++  std::memcpy(out, &bits, sizeof(bits));
++}
++
++template <typename T>
++inline void write_value(const T val) {
++  uint8_t bytes[sizeof(T)];
++  store_be(bytes, val);
++  write_data(bytes, sizeof(bytes));
++}
++
++template <typename... Ts>
++[[gnu::noinline, gnu::cold]] void write_values_apart(const Ts... values) {
++  (write_value(values), ...);
++}
++
++template <typename... Ts>
++ALWAYS_INLINE void write_values(const Ts... values) {
++  constexpr uint32_t length = (sizeof(Ts) + ...);
++  const uint32_t at = detail::sBufferSize;
++  if (!detail::sInDisplayList && length <= detail::sBufferCapacity - at)
++    LIKELY {
++      uint8_t* out = detail::sBufferData + at;
++      ((store_be(out, values), out += sizeof(Ts)), ...);
++      detail::sBufferSize = at + length;
++      return;
++    }
++  write_values_apart(values...);
++}
++
++// An XF load: its command byte, its header and count floats.
++inline void write_xf_floats(const uint32_t header, const float* values, const uint32_t count) {
++  const uint32_t at = detail::sBufferSize;
++  const uint32_t length = 5 + 4 * count;
++  if (!detail::sInDisplayList && length <= detail::sBufferCapacity - at)
++    LIKELY {
++      uint8_t* out = detail::sBufferData + at;
++      out[0] = 0x10;
++      store_be(out + 1, header);
++      for (uint32_t i = 0; i < count; ++i) {
++        uint32_t bits;
++        std::memcpy(&bits, values + i, sizeof(bits));
++        store_be(out + 5 + 4 * i, bits);
++      }
++      detail::sBufferSize = at + length;
++      return;
++    }
++  write_u8(0x10);
++  write_u32(header);
++  for (uint32_t i = 0; i < count; ++i) {
++    write_f32(values[i]);
++  }
++}
++
+ // Overwrites an unpublished u32 previously written at the given offset.
+ void patch_u32(uint32_t offset, uint32_t val);
+ 
 diff --git a/lib/gx/gx.hpp b/lib/gx/gx.hpp
 index 9e85609..0775b04 100644
 --- a/lib/gx/gx.hpp
@@ -148,7 +647,7 @@ index 9e85609..0775b04 100644
                                      const PipelineOptions& options, ArrayRef<wgpu::VertexBufferLayout> vtxBuffers,
                                      wgpu::ShaderModule shader, const char* label) noexcept;
 diff --git a/lib/gx/regs.cpp b/lib/gx/regs.cpp
-index dcec16d..c83968b 100644
+index dcec16d..c071d6b 100644
 --- a/lib/gx/regs.cpp
 +++ b/lib/gx/regs.cpp
 @@ -6,6 +6,10 @@
@@ -170,7 +669,23 @@ index dcec16d..c83968b 100644
    }
  }
  
-@@ -936,6 +941,29 @@ bool store_xf_f32(f32& dst, u32 bits) noexcept {
+@@ -712,6 +717,7 @@ constexpr auto kCpRegs = [] {
+ void xf_num_chans(u8, u32 value) noexcept {
+   g_gxState.numChans = value;
+   g_gxState.bpRegValid.reset(0x00);
++  g_knownBp[0x00] = 0xFFFFFFFF;
+ }
+ 
+ // Ambient/material colors (0x0A-0x0D)
+@@ -778,6 +784,7 @@ void xf_mtx_index_b(u8, u32 value) noexcept {
+ void xf_num_texgens(u8, u32 value) noexcept {
+   g_gxState.numTexGens = value;
+   g_gxState.bpRegValid.reset(0x00);
++  g_knownBp[0x00] = 0xFFFFFFFF;
+ }
+ 
+ // TexGen config (0x40-0x4F)
+@@ -936,10 +943,54 @@ bool store_xf_f32(f32& dst, u32 bits) noexcept {
    return true;
  }
  
@@ -200,33 +715,72 @@ index dcec16d..c83968b 100644
  } // namespace
  
  // Dispatch
-@@ -965,6 +993,25 @@ void handle_bp(u32 value) noexcept {
+ 
++// The last values that bring nothing new, as they are in the stream (an impossible one where there is none)
++std::array<u32, 0x100> g_knownBp = [] {
++  std::array<u32, 0x100> none;
++  none.fill(0xFFFFFFFF);  // The first byte is the number of the register
++  none[0xFF] = 0;
++  return none;
++}();
++
++#ifdef __vita__
++// What bp_gen_mode makes of the value, against the state
++static bool gen_mode_is_state(u32 value) noexcept {
++  const u32 hwCull = reg_get(value, 2, 14);
++  const auto cull = hwCull == GX_CULL_FRONT ? GX_CULL_BACK
++                    : hwCull == GX_CULL_BACK ? GX_CULL_FRONT
++                                             : static_cast<GXCullMode>(hwCull);
++  return g_gxState.numTexGens == reg_get(value, 4, 0) && g_gxState.numChans == reg_get(value, 3, 4) &&
++         g_gxState.numTevStages == reg_get(value, 4, 10) + 1 && g_gxState.cullMode == cull &&
++         g_gxState.numIndStages == reg_get(value, 3, 16);
++}
++#endif
++
+ void handle_bp(u32 value) noexcept {
+   u32 regId = value >> 24;
+   if (regId == 0xFE) {
+@@ -957,14 +1008,39 @@ void handle_bp(u32 value) noexcept {
+   if (g_gxState.bpRegValid.test(regId) && cache[regId] == value && !reg.alwaysHandle) {
+     return;
+   }
++#ifdef __vita__
++  // From DuskOnVita, patches aurora/0023 and 0025 (MIT). genMode, numChans and numTexGens set the same fields, so
++  // each of them makes the others' shadow invalid; what leaves the fields as they are makes it valid again.
++  if (regId == 0x00 && cache[0x00] == value && gen_mode_is_state(value)) {
++    g_gxState.bpRegValid.set(0x00);
++    g_knownBp[0x00] = __builtin_bswap32(value);
++    return;
++  }
++  // 0xE0-0xE7 hold a TEV colour or a konst colour, bit 23 says which: one last value for each
++  if (regId >= 0xE0 && regId <= 0xE7) {
++    static std::array<std::array<u32, 8>, 2> last{};  // 0 is no value: the number of the register is in it
++    u32& known = last[(value >> 23) & 1][regId - 0xE0];
++    if (known == value) {
++      g_gxState.bpRegValid.set(regId);
++      cache[regId] = value;
++      g_knownBp[regId] = __builtin_bswap32(value);
++      return;
++    }
++    known = value;
++  }
++#endif
+   g_gxState.bpRegValid.set(regId);
+   cache[regId] = value;
++  if (!reg.alwaysHandle && regId != 0x45 /* draw done */) {
++    g_knownBp[regId] = __builtin_bswap32(value);
++  }
+   g_gxState.dirty |= reg.dirty;
+   if (reg.decode != nullptr) {
+     reg.decode(static_cast<u8>(regId), value);
    }
  }
  
-+size_t skip_known_bp(const u8* data, size_t size) noexcept {
-+  const auto& cache = g_gxState.bpRegCache;
-+  if (cache[0xFE] != 0x00FFFFFF) {
-+    return 0;
-+  }
-+  const u8* p = data;
-+  for (const u8* const end = data + size; end - p >= 5 && *p == GX_LOAD_BP_REG; p += 5) {
-+    u32 value;
-+    memcpy(&value, p + 1, 4);
-+    value = __builtin_bswap32(value);
-+    const u32 id = value >> 24;
-+    if (cache[id] != value || id == 0x45 /* draw done */ || id == 0xFE || kBpRegs[id].alwaysHandle ||
-+        !g_gxState.bpRegValid.test(id)) {
-+      break;
-+    }
-+  }
-+  return p - data;
-+}
 +
  void handle_cp(u8 addr, u32 value) noexcept {
    const RegHandler& reg = kCpRegs[addr];
    if (!reg.alwaysHandle) {
-@@ -988,10 +1035,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+@@ -988,10 +1064,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
      CHECK(mtxIdx < MaxPnMtx, "XF: PosMtx copy oob? Should never happen; mtxIdx={}", mtxIdx);
      CHECK(startOffset == 0 && len == 12, "XF: PosMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
      f32* flat = reinterpret_cast<f32*>(&g_gxState.pnMtx[mtxIdx].pos);
@@ -238,7 +792,7 @@ index dcec16d..c83968b 100644
      if (changed) {
        g_gxState.dirty |= DirtyUniform;
      }
-@@ -1007,10 +1051,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+@@ -1007,10 +1080,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
            len);
  
      f32* flat = reinterpret_cast<f32*>(&g_gxState.texMtxs[mtxIdx]);
@@ -250,7 +804,7 @@ index dcec16d..c83968b 100644
      if (changed) {
        g_gxState.dirty |= DirtyUniform;
      }
-@@ -1024,12 +1065,31 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+@@ -1024,12 +1094,31 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
      CHECK(mtxIdx < MaxPnMtx, "XF: NrmMtx copy oob? Should never happen; mtxIdx={}", mtxIdx);
      CHECK(startOffset == 0 && len == 9, "XF: NrmMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
      f32* flat = reinterpret_cast<f32*>(&g_gxState.pnMtx[mtxIdx].nrm);
@@ -287,7 +841,7 @@ index dcec16d..c83968b 100644
      }
      if (changed) {
        g_gxState.dirty |= DirtyUniform;
-@@ -1044,10 +1104,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+@@ -1044,10 +1133,7 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
      CHECK(mtxIdx < MaxPTTexMtx, "XF: PTTexMtx copy oob? Should never happen; mtxIdx={}", mtxIdx);
      CHECK(startOffset == 0 && len == 12, "XF: PTTexMtx sub-copy unsupported: offs={}, len={}", startOffset, len);
      f32* flat = reinterpret_cast<f32*>(&g_gxState.ptTexMtxs[mtxIdx]);
@@ -299,7 +853,7 @@ index dcec16d..c83968b 100644
      if (changed) {
        g_gxState.dirty |= DirtyUniform;
      }
-@@ -1063,6 +1120,18 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
+@@ -1063,6 +1149,18 @@ bool copy_xf_data(u32 addr, const u8* data, u32 len, std::endian e) noexcept {
            startOffset, len);
      auto& light = g_gxState.lights[lightIdx];
      bool changed = false;
@@ -318,24 +872,76 @@ index dcec16d..c83968b 100644
      for (u32 i = 0; i < len; i++) {
        u32 field = startOffset + i;
        u32 ival = read_bits<u32>(data + i * 4, e);
+@@ -1172,6 +1270,11 @@ void handle_xf(u16 addr, std::span<const u8> data) noexcept {
+     if (xf_reg_unchanged(reg, val)) {
+       continue;
+     }
++#ifdef __vita__
++    if ((reg == 0x09 && g_gxState.numChans == val) || (reg == 0x3F && g_gxState.numTexGens == val)) {
++      continue;  // See gen_mode_is_state
++    }
++#endif
+     const RegHandler& info = kXfRegs[reg];
+     g_gxState.dirty |= info.dirty;
+     if (info.decode != nullptr) {
 diff --git a/lib/gx/regs.hpp b/lib/gx/regs.hpp
-index ccdff0a..d99b260 100644
+index ccdff0a..d3f83d6 100644
 --- a/lib/gx/regs.hpp
 +++ b/lib/gx/regs.hpp
-@@ -13,6 +13,8 @@ constexpr u32 reg_get(const u32 reg, const u32 size, const u32 shift) noexcept {
+@@ -2,6 +2,7 @@
+ 
+ #include "gx.hpp"
+ 
++#include <array>
+ #include <bit>
+ #include <cstring>
+ #include <span>
+@@ -13,6 +14,8 @@ constexpr u32 reg_get(const u32 reg, const u32 size, const u32 shift) noexcept {
  }
  
  void handle_bp(u32 value) noexcept;
-+// How many bytes at the start are BP writes that change nothing
-+size_t skip_known_bp(const u8* data, size_t size) noexcept;
++// For each BP register the write that changes nothing, as it is in the stream
++extern std::array<u32, 0x100> g_knownBp;
  void handle_cp(u8 addr, u32 value) noexcept;
  void handle_xf(u16 addr, std::span<const u8> data) noexcept;
  
 diff --git a/lib/gx/texture.cpp b/lib/gx/texture.cpp
-index a56709a..ed5a347 100644
+index a56709a..ec570ee 100644
 --- a/lib/gx/texture.cpp
 +++ b/lib/gx/texture.cpp
-@@ -377,7 +377,9 @@ gfx::TextureHandle get_tlut_texture(const GXTlutObj_& tlut) {
+@@ -126,8 +126,13 @@ uint64_t s_contentCacheBytes = 0;
+ uint64_t s_contentCacheBudgetBytes = texture::ContentCacheBudgetBytes;
+ uint64_t s_frameCount = 0;
+ uint64_t s_bindGeneration = 1;
+-std::atomic<uint64_t> s_pendingInvalidations = 0;
+-std::atomic<uint64_t> s_pendingCacheClears = 0;
++#if defined(__vita__)
++using PendingCount = std::atomic<uint32_t>; // Read with one plain load
++#else
++using PendingCount = std::atomic<uint64_t>;
++#endif
++PendingCount s_pendingInvalidations = 0;
++PendingCount s_pendingCacheClears = 0;
+ TextureStats s_stats;
+ 
+ #if DEBUG
+@@ -147,6 +152,15 @@ void do_clear_static_texture_cache() noexcept {
+ }
+ 
+ void apply_pending_invalidations() noexcept {
++#if defined(__vita__)
++  // From DuskOnVita, patch aurora/0039 (MIT): every draw asks, once or twice, and there is something to apply a few
++  // times per frame. Two loads say that there is nothing, instead of two exchanges with four memory
++  // barriers. What was invalidated before a draw was queued is seen here: the queue orders the two.
++  if (s_pendingCacheClears.load(std::memory_order_relaxed) == 0 &&
++      s_pendingInvalidations.load(std::memory_order_relaxed) == 0) {
++    return;
++  }
++#endif
+   const uint64_t pendingCacheClears = s_pendingCacheClears.exchange(0, std::memory_order_acq_rel);
+   const uint64_t pendingInvalidations = s_pendingInvalidations.exchange(0, std::memory_order_acq_rel);
+   if (pendingCacheClears != 0) {
+@@ -377,7 +391,9 @@ gfx::TextureHandle get_tlut_texture(const GXTlutObj_& tlut) {
      if (cache.tlutTexture.handle && cache.tlutTexture.tlutDataVersion == tlut.tlutDataVersion) {
        return cache.tlutTexture.handle;
      }
@@ -345,7 +951,7 @@ index a56709a..ed5a347 100644
      for (const u32 texObjId : cache.staticTextureUsers) {
        if (const auto textureIt = s_textureObjectCaches.find(texObjId); textureIt != s_textureObjectCaches.end()) {
          const uint64_t replacementId = textureIt->second.replacementId;
-@@ -409,6 +411,9 @@ gfx::TextureHandle resolve_dynamic_palette_texture(const GXTexObj_& obj, const G
+@@ -409,6 +425,9 @@ gfx::TextureHandle resolve_dynamic_palette_texture(const GXTexObj_& obj, const G
    tlutCache.lastUsedFrame = s_frameCount;
    auto& entry = tlutCache.dynamicPaletteTextures[make_dynamic_palette_key(obj, source)];
    entry.lastUsedFrame = s_frameCount;
@@ -355,7 +961,7 @@ index a56709a..ed5a347 100644
    if (!entry.handle) {
      // Use source size instead of target (logical) size.
      entry.handle = gfx::new_conv_texture(source.handle->size.width, source.handle->size.height, GX_TF_RGBA8,
-@@ -421,6 +426,9 @@ gfx::TextureHandle resolve_dynamic_palette_texture(const GXTexObj_& obj, const G
+@@ -421,6 +440,9 @@ gfx::TextureHandle resolve_dynamic_palette_texture(const GXTexObj_& obj, const G
          .src = source.handle,
          .dst = entry.handle,
          .tlut = tlutHandle,

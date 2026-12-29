@@ -1,6 +1,8 @@
 // Executes the command stream. Taken over from Aurora's gx/command_processor.cpp; the drawing is in draw_gl.cpp.
 #include "render.hpp"
 
+#include "helpers/batch.hpp"
+
 #include "gx/command_processor.hpp"
 
 #include "dolphin/gx/GXAurora.h"
@@ -69,11 +71,18 @@ ProcessResult process(const u8* data, u32 size) noexcept {
       while (p != end) {
         __builtin_prefetch(p + 96);
         if (*p == GX_LOAD_BP_REG && end - p >= 5) {
-          if (const size_t known = skip_known_bp(p, end - p)) {  // Materials repeat most of them
-            p += known;
+          u32 raw;
+          memcpy(&raw, p + 1, 4);
+          if (g_knownBp[raw & 0xFF] == raw) {  // Materials repeat most of them
+            do {
+              p += 5;
+              if (end - p < 5 || *p != GX_LOAD_BP_REG) break;
+              memcpy(&raw, p + 1, 4);
+            } while (g_knownBp[raw & 0xFF] == raw);
+            g_gxState.bpRegCache[0xFE] = 0x00FFFFFF;  // A mask is for one write; with it these change nothing either
             continue;
           }
-          const u32 value = word(p + 1);
+          const u32 value = __builtin_bswap32(raw);
           if (value >> 24 == GX_BP_REG_DRAWDONE) break;
           handle_bp(value);
           p += 5;
@@ -84,6 +93,13 @@ ProcessResult process(const u8* data, u32 size) noexcept {
           const u32 header = word(p + 1);
           const u32 bytes = (((header >> 16) & 0xFFFF) + 1) * 4;
           if (static_cast<u32>(end - p) < 5 + bytes) break;
+          if (header < XfRegCount + 0x1000 && header >= 0x1000) {  // One register
+            const u32 reg = header - 0x1000;
+            if (g_gxState.xfRegValid[reg] && g_gxState.xfRegCache[reg] == word(p + 5)) {
+              p += 9;
+              continue;
+            }
+          }
           handle_xf(header & 0xFFFF, {p + 5, bytes});
           p += 5 + bytes;
         } else if (*p == CP_CMD_NOP) {
@@ -230,6 +246,10 @@ void handle_aurora(ByteReader& reader) noexcept {
     float values[4];
     for (auto& value : values) value = reader.read<f32>();
     vita::drawOcclusion(only, values[0], values[1], values[2], values[3]);
+  } else if (subCmd == 0x00f5) {
+    vita::noMoreDepths();
+  } else if (subCmd == 0x00f4) {
+    vita::mapPicture(reader.read<u8>() != 0);
   } else if (subCmd == 0x00f1) {
     leaves.corners = reader.read<u16>();
     leaves.count = reader.read<u16>();
@@ -242,6 +262,14 @@ void handle_aurora(ByteReader& reader) noexcept {
         leaves.indices.resize(leaves.count);
       }
     }
+  } else if (subCmd == 0x00f3) {  // See vitaDrawLeaves
+    const u32 corners = reader.read<u16>();
+    const u32 count = reader.read<u16>();
+    const u32 copies = reader.read<u32>();
+    const auto indices = reader.take(count * 2);
+    const auto places = reader.take(copies * sizeof(LeafCopy));
+    const auto vertices = reader.take(corners * vita::vertexSize(GX_VTXFMT1));
+    vita::drawCopies(GX_VTXFMT1, corners, vertices.data(), indices.data(), count, places.data(), copies);
   } else if (subCmd == GX_AURORA_LOAD_VIEWPORT_RENDER) {
     const f32 left = reader.read<f32>();
     const f32 top = reader.read<f32>();

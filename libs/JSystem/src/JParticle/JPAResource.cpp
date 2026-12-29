@@ -94,6 +94,12 @@ void JPAResource::initBatchInfo() {
                    func == static_cast<DrawParticleFunc>(JPARegistEnv)) // overloaded
         {
             mBatchInfo.hasPtclColor = true;
+#ifdef __vita__
+        } else if (func == JPADrawDBillboard) {
+            hasDrawFunc = mBatchInfo.more = true;
+        } else if (func == static_cast<DrawParticleFunc>(JPALoadTexAnm)) { // overloaded
+            mBatchInfo.ownTextures = mBatchInfo.more = true;
+#endif
         } else {
             // JPADrawPoint, JPADrawLine, JPADrawDBillboard, JPALoadTexAnm,
             // JPASetPointSize, JPASetLineWidth
@@ -123,6 +129,7 @@ void JPAResource::initBatchInfo() {
         mBatchInfo.vtxUv[i][1] = crd[crdIdx * 2 + 1];
     }
 
+    mBatchInfo.twoUvs = mBatchInfo.hasPtclTexMtx && pEts != nullptr;
     mBatchInfo.supported = true;
 }
 #endif
@@ -921,7 +928,12 @@ static void batch_setup_tev(JPAEmitterWorkData* work, bool useClr1) {
         GXSetTevColorIn(nextStage, GX_CC_RASC, GX_CC_ZERO, GX_CC_TEXC, GX_CC_CPREV);
         GXSetTevAlphaIn(nextStage, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
         batch_set_tev_op(nextStage);
-        GXSetTevDirect(nextStage);
+        if (useIndirect) { // the same bent texture as stage 0 (setPTev)
+            GXSetTevIndirect(nextStage, GX_INDTEXSTAGE0, GX_ITF_8, GX_ITB_STU, GX_ITM_0,
+                             GX_ITW_OFF, GX_ITW_OFF, 0, 0, GX_ITBA_OFF);
+        } else {
+            GXSetTevDirect(nextStage);
+        }
         nextStage = static_cast<GXTevStageID>(nextStage + 1);
         break;
     case 4: // TEXC * C0 + C1: C0 * TEXC (stage 0), + C1 (stage 1)
@@ -952,7 +964,7 @@ static void batch_setup_tev(JPAEmitterWorkData* work, bool useClr1) {
     GXSetNumTevStages(nextStage);
 }
 
-static void batch_setup_vtx_desc(bool useClr0, bool useClr1) {
+static void batch_setup_vtx_desc(bool useClr0, bool useClr1, bool twoUvs) {
     static Mtx identityMtx = {
         {1.0f, 0.0f, 0.0f, 0.0f},
         {0.0f, 1.0f, 0.0f, 0.0f},
@@ -970,6 +982,10 @@ static void batch_setup_vtx_desc(bool useClr0, bool useClr1) {
         GXSetVtxDesc(GX_VA_CLR1, GX_DIRECT);
     }
     GXSetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+    if (twoUvs) {
+        GXSetVtxDesc(GX_VA_TEX1, GX_DIRECT);
+        GXSetVtxAttrFmt(GX_VTXFMT1, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
+    }
     GXSetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
     if (useClr0) {
         GXSetVtxAttrFmt(GX_VTXFMT1, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
@@ -1001,6 +1017,64 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
     }
 }
 
+#ifdef __vita__
+namespace vita {
+extern int fastMode;
+}
+
+// Particles with textures of their own: one draw for those with the same texture (from DuskOnVita, patch 109). Where they
+// only add to the picture and write no depth, their order changes nothing and each texture is drawn once. Otherwise the
+// order stays, and a draw ends where the texture changes.
+static void batch_by_texture(JPAEmitterWorkData* work, ParticleDrawCtx* ctx) {
+    JPAResource* res = work->mpRes;
+    const JPABaseShape* shape = res->getBsp();
+    const GXBlendFactor src = shape->getBlendSrc();
+    const bool anyOrder = shape->getBlendMode() == GX_BM_BLEND && shape->getBlendDst() == GX_BL_ONE &&
+                          (src == GX_BL_SRCALPHA || src == GX_BL_ONE) && !shape->getZUpd();
+    const bool fwdAhead = shape->isDrawFwdAhead();
+    auto& list = work->mpEmtr->mAlivePtclBase;
+    JPANode<JPABaseParticle>* const end = list.getEnd();
+    JPANode<JPABaseParticle>* node = fwdAhead ? list.getLast() : list.getFirst();
+    u32 drawn[8] = {};  // A bit for each texture
+
+    while (node != end) {
+        const u8 texture = node->getObject()->mTexAnmIdx;
+        if (node->getObject()->checkStatus(JPAPtclStts_Invisible) ||
+            (anyOrder && (drawn[texture >> 5] >> (texture & 31) & 1) != 0))
+        {
+            node = fwdAhead ? node->getPrev() : node->getNext();
+            continue;
+        }
+        drawn[texture >> 5] |= 1u << (texture & 31);
+        work->mpResMgr->load(res->getTexIdx(texture), GX_TEXMAP0);
+        GXBegin(GX_QUADS, GX_VTXFMT1, GX_AUTO);
+        JPANode<JPABaseParticle>* other = end;  // The first one with another texture
+        for (; node != end; node = fwdAhead ? node->getPrev() : node->getNext()) {
+            if (node->getObject()->checkStatus(JPAPtclStts_Invisible)) {
+                continue;
+            }
+            if (node->getObject()->mTexAnmIdx != texture) {
+                if (other == end) {
+                    other = node;
+                }
+                if (!anyOrder) {
+                    break;
+                }
+                continue;
+            }
+            work->mpCurNode = node;
+            JPABaseParticle scratch;
+            JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx->age);
+            for (int i = res->mpDrawParticleFuncListNum - 1; i >= 0; i--) {
+                (*res->mpDrawParticleFuncList[i])(work, particle, ctx);
+            }
+        }
+        GXEnd();
+        node = other;
+    }
+}
+#endif
+
 static bool draw_particle_batch(JPAEmitterWorkData* work) {
     ZoneScoped;
 
@@ -1009,6 +1083,12 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
     if (!info.supported || work->mPrjType != 0 || work->mpEmtr->mpPtclCallBack != nullptr) {
         return false;
     }
+
+#ifdef __vita__
+    if (info.more && vita::fastMode == 0) {
+        return false;
+    }
+#endif
 
     bool useClr0 = false;
     bool useClr1 = false;
@@ -1024,16 +1104,25 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
 
     if (info.hasPtclTexMtx) {
         // UVs are CPU-transformed; drop the texgen
-        GXSetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+        GXSetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, info.twoUvs ? GX_TG_TEX1 : GX_TG_TEX0, GX_IDENTITY);
     }
 
-    batch_setup_vtx_desc(useClr0, useClr1);
+    batch_setup_vtx_desc(useClr0, useClr1, info.twoUvs);
 
     ParticleDrawCtx ctx{};
     ctx.batch = true;
     ctx.useTexMtx = info.hasPtclTexMtx;
+    ctx.twoUvs = info.twoUvs;
     ctx.useClr0 = useClr0;
     ctx.useClr1 = useClr1;
+
+#ifdef __vita__
+    if (info.ownTextures) {
+        batch_by_texture(work, &ctx);
+        batch_restore_gx(work, useClr0, info.hasPtclTexMtx);
+        return true;
+    }
+#endif
 
     bool fwdAhead = res->getBsp()->isDrawFwdAhead();
     JPANode<JPABaseParticle>* node = fwdAhead ? work->mpEmtr->mAlivePtclBase.getLast() :

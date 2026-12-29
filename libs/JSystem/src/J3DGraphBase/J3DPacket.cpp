@@ -83,7 +83,15 @@ void J3DDisplayListObj::beginDL() {
 }
 
 u32 J3DDisplayListObj::endDL() {
+#ifdef __vita__
+    // Vita (from DuskOnVita, patch 83): GDPadCurr32's zero bytes up to the next 32, stored at once.
+    u8* const pad = __GDCurrentDL->ptr;
+    const u32 padSize = (0u - (u32)(uintptr_t)pad) & 0x1F;
+    memset(pad, 0, padSize);
+    __GDCurrentDL->ptr = pad + padSize;
+#else
     GDPadCurr32();
+#endif
     OSRestoreInterrupts(sInterruptFlag);
     mSize = GDGetGDLObjOffset(&sGDLObj);
     GDFlushCurrToMem();
@@ -209,6 +217,19 @@ bool J3DMatPacket::isSame(J3DMatPacket* pOther) const {
     J3D_ASSERT_NULLPTR(521, pOther != NULL);
     return mMaterialID == pOther->mMaterialID && (mMaterialID & 0x80000000) == 0;
 }
+
+#ifdef __vita__
+bool J3DMatPacket::isSolid() const {
+    J3DPEBlock* const block = mpMaterial->getPEBlock();
+    const u32 type = block->getType();
+    if (type == 'PEOP' || type == 'PEED') {
+        return true;
+    }
+    const J3DBlend* const blend = block->getBlend();
+    const J3DZMode* const depth = block->getZMode();
+    return blend != NULL && depth != NULL && blend->getBlendMode() == GX_BM_NONE && depth->getCompareEnable() && depth->getUpdateEnable();
+}
+#endif
 
 void J3DMatPacket::draw() {
     ZoneScoped;

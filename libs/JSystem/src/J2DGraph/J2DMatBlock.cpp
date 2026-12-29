@@ -9,6 +9,61 @@
 
 #include "JSystem/JKernel/JKRHeap.h"
 
+#ifdef __vita__
+// From DuskOnVita, patch 86. The TEV
+// blocks' setGX makes 13 GX calls and 9 more per stage, and most of them load, change and send a
+// register that a later call sends again: a stage's colour and alpha registers go out twice and three
+// times, the konst selection registers up to six times. On, GXLoadTevSetup writes each register once,
+// with the value the last call would leave; the arrays below already hold most of them in register
+// form. Verify: the original calls run, and their registers are compared with GXLoadTevSetup's.
+#include "helpers/duskonvita/tev_setup.h"
+extern "C" int twv_vita_fast_hud(void);
+extern "C" void twv_vita_fast_hud_note(int what); 
+
+struct TwvTevSetup : GXTevSetup {
+    bool expected = false;
+
+    TwvTevSetup(u32 num, const J2DTevOrder* order, const J2DGXColorS10* color, const J2DTevStage* stage,
+                const JUtility::TColor* kColor, const u8* colorSel, const u8* alphaSel,
+                const J2DTevSwapModeTable* swapTable, const J2DIndTevStage* ind) {
+        static_assert(sizeof(J2DTevOrder) == 4 && sizeof(J2DTevStage) == 8 && sizeof(J2DIndTevStage) == 4 &&
+                      sizeof(J2DTevSwapModeTable) == 1 && sizeof(J2DGXColorS10) == sizeof(GXColorS10) &&
+                      sizeof(JUtility::TColor) == sizeof(GXColor));
+        count = num;
+        orders = reinterpret_cast<const u8*>(order);
+        stages = reinterpret_cast<const u8*>(stage);
+        indirect = reinterpret_cast<const u32*>(ind);
+        kColorSel = colorSel;
+        kAlphaSel = alphaSel;
+        swapTables = reinterpret_cast<const u8*>(swapTable);
+        colors = color;
+        kColors = kColor;
+    }
+    // True: all is written, the calls are left out.
+    bool load() {
+        const int mode = twv_vita_fast_hud();
+        if (mode == 0) {
+            return false;
+        }
+        if (mode == 1 && GXLoadTevSetup(this)) {
+            twv_vita_fast_hud_note(0);
+            return true;
+        }
+        expected = mode == 2 && GXExpectTevSetup(this);
+        if (!expected) {
+            twv_vita_fast_hud_note(1);
+        }
+        return false;
+    }
+    // After the calls.
+    ~TwvTevSetup() {
+        if (expected) {
+            twv_vita_fast_hud_note(GXCheckTevSetup() ? 2 : 3);
+        }
+    }
+};
+#endif
+
 void J2DColorBlock::initialize() {
     for (int i = 0; i < 2; i++) {
         mMatColor[i] = JUtility::TColor(j2dDefaultColInfo);
@@ -354,6 +409,13 @@ void J2DTevBlock1::shiftDeleteFlag(u8, bool) {
 void J2DTevBlock1::setGX() {
     loadTexture(GX_TEXMAP0, 0);
     (void)bool(mFont);
+#ifdef __vita__
+    TwvTevSetup twvSetup(1, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
+                         mTevSwapModeTable, mIndTevStage);
+    if (twvSetup.load()) {
+        return;
+    }
+#endif
     GXSetTevOrder(GX_TEVSTAGE0, (GXTexCoordID)mTevOrder[0].getTexCoord(), (GXTexMapID)mTevOrder[0].getTexMap(), (GXChannelID)mTevOrder[0].getColor());
 
     for (int i = 0; i < 4; i++) {
@@ -776,6 +838,13 @@ void J2DTevBlock2::setGX() {
     }
 
     (void)bool(mFont);
+#ifdef __vita__
+    TwvTevSetup twvSetup(mTevStageNum, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
+                         mTevSwapModeTable, mIndTevStage);
+    if (twvSetup.load()) {
+        return;
+    }
+#endif
 
     for (int i = 0; i < mTevStageNum; i++) {
         GXSetTevOrder(GXTevStageID(i), (GXTexCoordID)mTevOrder[i].getTexCoord(), (GXTexMapID)mTevOrder[i].getTexMap(), (GXChannelID)mTevOrder[i].getColor());
@@ -1227,6 +1296,13 @@ void J2DTevBlock4::setGX() {
         loadTexture(GXTexMapID(i), i);
     }
     (void)bool(mFont);
+#ifdef __vita__
+    TwvTevSetup twvSetup(mTevStageNum, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
+                         mTevSwapModeTable, mIndTevStage);
+    if (twvSetup.load()) {
+        return;
+    }
+#endif
     for (int i = 0; i < mTevStageNum; i++) {
         GXSetTevOrder(GXTevStageID(i), (GXTexCoordID)mTevOrder[i].getTexCoord(), (GXTexMapID)mTevOrder[i].getTexMap(), (GXChannelID)mTevOrder[i].getColor());
     }
@@ -1667,6 +1743,13 @@ void J2DTevBlock8::setGX() {
         loadTexture(GXTexMapID(i), i);
     }
     (void)bool(mFont);
+#ifdef __vita__
+    TwvTevSetup twvSetup(mTevStageNum, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
+                         mTevSwapModeTable, mIndTevStage);
+    if (twvSetup.load()) {
+        return;
+    }
+#endif
     for (int i = 0; i < mTevStageNum; i++) {
         GXSetTevOrder(GXTevStageID(i), (GXTexCoordID)mTevOrder[i].getTexCoord(), (GXTexMapID)mTevOrder[i].getTexMap(), (GXChannelID)mTevOrder[i].getColor());
     }
@@ -2107,6 +2190,13 @@ void J2DTevBlock16::setGX() {
         loadTexture(GXTexMapID(i), i);
     }
     (void)bool(mFont);
+#ifdef __vita__
+    TwvTevSetup twvSetup(mTevStageNum, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
+                         mTevSwapModeTable, mIndTevStage);
+    if (twvSetup.load()) {
+        return;
+    }
+#endif
     for (int i = 0; i < mTevStageNum; i++) {
         GXSetTevOrder(GXTevStageID(i), (GXTexCoordID)mTevOrder[i].getTexCoord(), (GXTexMapID)mTevOrder[i].getTexMap(), (GXChannelID)mTevOrder[i].getColor());
     }

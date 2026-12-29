@@ -3,6 +3,9 @@
  *
  */
 
+#ifdef __vita__
+#include "helpers/batch.hpp"
+#endif
 #include "d/dolzel.h" // IWYU pragma: keep
 
 #include "JSystem/JHostIO/JORFile.h"
@@ -414,12 +417,28 @@ void dRenderingMap_c::makeResTIMG(ResTIMG* p_image, u16 width, u16 height, u8* p
     p_image->imageOffset = p_data - (u8*)p_image;
 }
 
+#ifdef __vita__
+int twv_vita_minimap_pass = 0;                      // renderingAmap_c::draw is at work
+int twv_vita_minimap_path(dRenderingMap_c* i_map);  // d_map.cpp
+#endif
+
 void dRenderingMap_c::renderingMap() {
     preRenderingMap();
     if (isDrawPath()) {
         preDrawPath();
+#ifdef __vita__
+        const int kept = twv_vita_minimap_pass ? twv_vita_minimap_path(this) : 0;
+        if (kept != 2) {
+            beforeDrawPath();
+            drawPath();
+        }
+        if (kept != 0) {
+            vitaMapPicture(kept == 1);
+        }
+#else
         beforeDrawPath();
         drawPath();
+#endif
         afterDrawPath();
         postDrawPath();
     }

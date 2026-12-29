@@ -16,6 +16,13 @@
 #if TARGET_PC
 #include <dolphin/gx/GXExtra.h>
 #endif
+#ifdef __vita__
+#include <aurora/math.hpp>
+#include "helpers/batch.hpp"
+#include "helpers/duskonvita/map_key.hpp"
+namespace vita { extern int fastMode; }  // fast.cpp
+extern int twv_vita_minimap_pass;  // d_map_path.cpp
+#endif
 #include <cstring>
 
 #if DEBUG
@@ -343,6 +350,97 @@ inline u8 twoValueLineInterpolation(u8 param_0, u8 param_1, f32 param_2) {
     return ((f32)param_0 + (param_2 * ((f32)param_1 - (f32)param_0)));
 }
 
+#ifdef __vita__
+// From DuskOnVita, patch 0090 (MIT, include/helpers/duskonvita/LICENSE). The minimap's path (its black outline, its
+// rooms) is sent once and kept by the renderer as a picture; while nothing it depends on changes,
+// only the doors, the icons and the cursors are sent, over that picture. This function gives the
+// key every value the path depends on; it compares them with those of the kept path.
+// Returns 0: send the path; 1: send it, then keep it (vitaMapPicture(true)); 2: take the kept one instead.
+//   beforeDrawPath and drawPath read: the pass's size, centre and scale (preRenderingMap,
+//   preDrawPath), the mirror mode, the outline (isDrawOutSideTrim, field_0x1ae and its widths),
+//   the border lines' widths (field_0x1a8, field_0x1a9), the halved line width (rendering of a
+//   line), the floor; and per room drawn: its data, its colours (getColor), its line widths
+//   (getLineWidthSub) and its switches (isSwitch).
+// A new reader in the path's code needs its value here.
+extern u32 twv_vita_map_data;                                  // d_map_path_dmap.cpp
+aurora::Vec2<u16> map_render_size_for(u16 width, u16 height);  // d_map_path.cpp
+
+static u32 twv_map_bits(f32 i_value) {
+    u32 bits;
+    memcpy(&bits, &i_value, sizeof(bits));
+    return bits;
+}
+
+// Called by the minimap's own pass only (twv_vita_minimap_pass), which is a renderingAmap_c.
+int twv_vita_minimap_path(dRenderingMap_c* i_map) {
+    if (vita::fastMode != 1) {
+        return 0;
+    }
+    static twv::vita::MapKey key;
+    key.begin();
+
+    enum { PART_DATA, PART_VIEW, PART_ROOMS, PART_SWITCHES };  // map_key.hpp MapKeyPart
+    renderingAmap_c* map = static_cast<renderingAmap_c*>(i_map);
+    const dMap_prm_res_s* res = dMap_HIO_prm_res_dst_s::m_res;
+
+    key.add(PART_DATA, twv_vita_map_data);
+
+    const auto [rw, rh] = map_render_size_for(map->mTexWidth, map->mTexHeight);
+    key.add(PART_VIEW, (u32)rw << 16 | rh);
+    key.add(PART_VIEW, (u32)map->mTexWidth << 16 | map->mTexHeight);
+    key.add(PART_VIEW, twv_map_bits(map->field_0x8));
+    key.add(PART_VIEW, twv_map_bits(map->field_0xc));
+    key.add(PART_VIEW, twv_map_bits(map->mPosX));
+    key.add(PART_VIEW, twv_map_bits(map->mPosZ));
+    key.add(PART_VIEW,
+                           (u32)(u8)map->mRenderedFloor |
+                               (dusk::getSettings().game.enableMirrorMode ? 1u << 8 : 0) |
+                               (map->isDrawOutSideTrim() ? 1u << 9 : 0) |
+                               (JUTVideo::getManager()->getRenderHeight() / 448.0f > 1.0f ? 1u << 10 : 0));
+    key.add(PART_VIEW, (u32)(u16)(s16)res->field_0x1ae << 16 | (u32)res->field_0x1a8 << 8 |
+                                          res->field_0x1a9);
+    key.add(PART_VIEW, (u32)(u16)(s16)res->field_0x1b0 << 16 | (u16)(s16)res->field_0x1b2);
+    key.add(PART_VIEW, (u32)(u16)(s16)res->field_0x1b4 << 16 | (u16)(s16)res->field_0x1b6);
+
+    // The rooms in drawPath's order, with the same calls.
+    dDrawPath_c::room_class* room = map->getFirstRoomPointer();
+    while (room != NULL) {
+        key.add(PART_ROOMS, (u32)(uintptr_t)room);
+        // getColor picks one of three tables, whose first entries differ.
+        key.add(PART_ROOMS, (u32)map->getColor(0)->r << 24 |
+                                               (u32)map->getLineWidthSub(2) << 16 |
+                                               (u32)map->getLineWidthSub(1) << 8 |
+                                               (u32)map->getLineWidthSub(0));
+
+        u32 switches = 0;
+        u32 count = 0;
+        dDrawPath_c::floor_class* floor = room->mpFloor;
+        for (int i = 0; floor != NULL && i < room->mFloorNum; i++, floor++) {
+            if (!map->isRenderingFloor(floor->mFloorNo) || floor->mpGroup == NULL) {
+                continue;
+            }
+            dDrawPath_c::group_class* group = floor->mpGroup;
+            for (int j = 0; j < floor->mGroupNum; j++, group++) {
+                if (group->mSwbit == 0xFF) {
+                    continue;  // always drawn
+                }
+                switches = switches << 1 | (map->isSwitch(group) ? 1 : 0);
+                if (++count % 32 == 0) {
+                    key.add(PART_SWITCHES, switches);
+                    switches = 0;
+                }
+            }
+        }
+        if (count % 32 != 0) {
+            key.add(PART_SWITCHES, switches);
+        }
+        room = map->getNextRoomPointer();
+    }
+    const auto answer = key.end(false);
+    return answer.same ? 2 : answer.id != 0 ? 1 : 0;
+}
+#endif
+
 void renderingAmap_c::draw() {
     f32 tmp = ((f32)(g_Counter.mCounter0 % dMap_HIO_prm_res_dst_s::m_res->field_0x1aa) /
                (f32)dMap_HIO_prm_res_dst_s::m_res->field_0x1aa);
@@ -378,7 +476,13 @@ void renderingAmap_c::draw() {
                                   dMap_HIO_prm_res_dst_s::m_res->field_0x1a7, tmp);
     setAmapPaletteColor(0x2E, temp_r31, temp_r30, temp_r29, temp_r28);
 
+#ifdef __vita__
+    twv_vita_minimap_pass = 1;
+#endif
     GX_DEBUG_GROUP(renderingDAmap_c::draw);
+#ifdef __vita__
+    twv_vita_minimap_pass = 0;
+#endif
 }
 
 int renderingAmap_c::getDispType() const {
@@ -1921,8 +2025,8 @@ void dMap_c::_move(f32 i_centerX, f32 i_centerZ, int i_roomNo, f32 param_3) {
 void dMap_c::_draw() {
     if (mStayRoomNo >= 0 && field_0x8d != 0) {
 #ifdef __vita__
-        // Drawing it takes the GPU 4 to 14 ms. Its texture stays, so while nobody can see a difference it does not get a new one
-        // for each picture.
+        // Its texture stays, so while nobody can see a difference it does not get a new one for each picture. The rooms are
+        // kept as a picture (twv_vita_minimap_path), without that one map takes the GPU 4 to 14 ms.
         static struct {
             const void* image;
             f32 x, z, scale, playerX, playerZ;
@@ -1935,7 +2039,7 @@ void dMap_c::_draw() {
         const int floor = dMapInfo_c::getNowStayFloorNo();
         const bool other = last.image != mImage_p || last.scale != field_0x58 || last.room != mStayRoomNo || last.floor != floor || !isDraw();
         const bool moved = last.x != mCenterX || last.z != mCenterZ || last.playerX != px || last.playerZ != pz || last.angle != angle;
-        if (!other && ++last.age < (moved ? 3 : 12)) {
+        if (!other && ++last.age < (!moved ? 12 : vita::fastMode == 1 ? 1 : 3)) {
             return;
         }
         last = {mImage_p, mCenterX, mCenterZ, field_0x58, px, pz, mStayRoomNo, floor, 0, angle};

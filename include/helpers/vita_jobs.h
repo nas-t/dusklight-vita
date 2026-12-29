@@ -35,6 +35,7 @@ void waitAll();
 }  // namespace vita::jobs
 
 namespace vita {
+extern bool particlesFollow;  // Another group of particles is drawn right after this one
 extern bool moreSteps, drawDiscarded;  // f_pc_manager.cpp
 extern float occlusion;  // Strength of the ambient occlusion, 0 to 1
 extern bool occlusionOnly;  // Shows nothing else, for tests

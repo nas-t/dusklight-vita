@@ -6,7 +6,20 @@
 #include "SSystem/SComponent/c_node.h"
 #include <types.h>
 
+#ifdef __vita__
+// From DuskOnVita, patch 31: every change to any node link or node list owner goes through the
+// functions below (and cLs_Init); each bumps this count, so a cache of a process walk taken at one
+// count is exact while the count stays. Atomic: other threads may use node lists too.
+extern "C" {
+unsigned int twv_cls_generation = 0;
+}
+#define TWV_CLS_CHANGED() __atomic_fetch_add(&twv_cls_generation, 1u, __ATOMIC_RELAXED)
+#else
+#define TWV_CLS_CHANGED() ((void)0)
+#endif
+
 void cNd_Join(node_class* node_a, node_class* node_b) {
+    TWV_CLS_CHANGED();
     node_a->mpNextNode = node_b;
     node_b->mpPrevNode = node_a;
 }
@@ -51,6 +64,7 @@ node_class* cNd_Order(node_class* node, int idx) {
 }
 
 void cNd_SingleCut(node_class* node) {
+    TWV_CLS_CHANGED();
     node_class* prev = node->mpPrevNode;
     node_class* next = node->mpNextNode;
 
@@ -63,6 +77,7 @@ void cNd_SingleCut(node_class* node) {
 }
 
 void cNd_Cut(node_class* node) {
+    TWV_CLS_CHANGED();
     if (node->mpPrevNode)
         node->mpPrevNode->mpNextNode = NULL;
     node->mpPrevNode = NULL;
@@ -85,6 +100,7 @@ void cNd_Insert(node_class* node_a, node_class* node_b) {
 }
 
 void cNd_SetObject(node_class* node, void* data) {
+    TWV_CLS_CHANGED();
     while (node) {
         node->mpData = data;
         node = NODE_GET_NEXT(node);
@@ -96,12 +112,14 @@ void cNd_ClearObject(node_class* node) {
 }
 
 void cNd_ForcedClear(node_class* node) {
+    TWV_CLS_CHANGED();
     node->mpPrevNode = NULL;
     node->mpNextNode = NULL;
     node->mpData = NULL;
 }
 
 void cNd_Create(node_class* node, void* data) {
+    TWV_CLS_CHANGED();
     node->mpPrevNode = NULL;
     node->mpNextNode = NULL;
     node->mpData = data;

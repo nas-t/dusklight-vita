@@ -80,6 +80,7 @@ private:
 	float	bufallpassR3[allpasstuningR3];
 	float	bufallpassL4[allpasstuningL4];
 	float	bufallpassR4[allpasstuningR4];
+	friend struct twv_reverb_access; // the Vita's mixer, see DuskDsp.cpp
 };
 
 #endif//_revmodel_

@@ -32,11 +32,17 @@ struct Options {
     bool remote = false;  // Buttons also come from ux0:data/dusklight/pad.txt, for tests from the PC
     int clock = 444;
     bool vsc = true;  // Use the programs of vita-shaderc where there are any
-    int trace = 0;  // 1: time of every scene of the GPU, 2: of every draw, and the sources of the shaders. Slow.
+    int trace = 0;  // 1: time of every scene of the GPU, 2: of every draw, 3: of the first 10, 20, 30... draws, and the sources of the shaders. Slow.
 };
 extern Options options;
 
+// fast.cpp
+extern int fastMode;  // 1: shortcuts with the same results, 0: without them, 2: both, to count the differences
+void applyFast();
+void describeFast(char* text, unsigned size);
+
 enum Effect : uint32_t { Occlusion = 1, SoftBloom = 2, FineShadows = 4, OcclusionOnly = 8 /* to look at it */ };
+extern int traceDraws, traceLimit, traceFrom, traceTo, traceStep;  // For trace=3
 extern int testEffects;  // From play.txt, or -1
 void initSystem();       // Clocks, touch, power
 

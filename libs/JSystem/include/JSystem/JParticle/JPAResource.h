@@ -96,6 +96,9 @@ public:
         bool supported;     // draw func list contains only batchable funcs
         bool hasPtclColor;  // per-particle JPARegist* func is present
         bool hasPtclTexMtx; // JPALoadCalcTexCrdMtxAnm is present
+        bool twoUvs;        // and the extra textures (JPALoadExTex) keep the plain UVs
+        bool ownTextures;   // each particle loads its own texture (JPALoadTexAnm)
+        bool more;          // that, or directional billboards: from DuskOnVita, patch 109
     };
     BatchInfo mBatchInfo;
 

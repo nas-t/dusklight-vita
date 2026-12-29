@@ -21,6 +21,303 @@
 #include "helpers/offset_ptr.h"
 #endif
 
+#ifdef __vita__
+// Vita (from DuskOnVita, patch 33): fast=, bg-list (platforms/vita/src/
+// fast_actors.cpp). Every terrain query (line, ground, wall, roof, water, sphere) tests all 256
+// check elements for ChkUsed() (walls three times), though a place uses a few dozen. A bitmap kept
+// beside the element table (set and cleared where cBgS registers, releases and resets elements,
+// the only writers of m_used) lists the used ones; the fast loop visits them in ascending order
+// with the original body, so the same elements are tested in the same order (an unused element's
+// test has no effect). If a query's own work registers or releases an element (the bitmap's count
+// moves), the loop goes on as the original from the next index. verify: the bitmap is compared
+// with every element's m_used at each query, and the original loop runs.
+#include <string.h>
+extern "C" int twv_vita_fast_actor_mode(int which);
+extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+
+namespace {
+enum { TWV_FAST_BG_LIST = 2 };
+
+const cBgS* s_bgListOwner = NULL;
+u32 s_bgListUsed[8];
+u32 s_bgListGeneration = 0;
+
+void bg_list_set(const cBgS* owner, int i, bool used) {
+    if (owner != s_bgListOwner || i < 0 || i >= 0x100) {
+        return;
+    }
+    if (used) {
+        s_bgListUsed[i >> 5] |= 1u << (i & 31);
+    } else {
+        s_bgListUsed[i >> 5] &= ~(1u << (i & 31));
+    }
+    s_bgListGeneration++;
+}
+
+void bg_list_reset(const cBgS* owner) {
+    s_bgListOwner = owner;
+    memset(s_bgListUsed, 0, sizeof(s_bgListUsed));
+    s_bgListGeneration++;
+}
+
+// The original loop "for (i = 0; i < 0x100; i++) body(i, &elements[i])" (body tests ChkUsed()).
+template <typename Body>
+inline void bg_list_for(const cBgS* owner, cBgS_ChkElm* elements, Body body) {
+    const int mode = twv_vita_fast_actor_mode(TWV_FAST_BG_LIST);
+    if (mode == 1 && owner == s_bgListOwner) {
+        const u32 generation = s_bgListGeneration;
+        for (int w = 0; w < 8; w++) {
+            u32 bits = s_bgListUsed[w];
+            while (bits != 0) {
+                const int i = (w << 5) + __builtin_ctz(bits);
+                bits &= bits - 1;
+                body(i, &elements[i]);
+                if (s_bgListGeneration != generation) {
+                    for (int j = i + 1; j < 0x100; j++) {
+                        body(j, &elements[j]);
+                    }
+                    twv_vita_fast_actor_count(TWV_FAST_BG_LIST, 2, -1);
+                    return;
+                }
+            }
+        }
+        twv_vita_fast_actor_count(TWV_FAST_BG_LIST, 1, -1);
+        return;
+    }
+    int mismatch = -1;
+    if (mode == 2) {
+        mismatch = owner != s_bgListOwner;
+        for (int i = 0; i < 0x100 && !mismatch; i++) {
+            mismatch = elements[i].ChkUsed() != ((s_bgListUsed[i >> 5] >> (i & 31)) & 1);
+        }
+    }
+    twv_vita_fast_actor_count(TWV_FAST_BG_LIST, 0, mismatch);
+    for (int i = 0; i < 0x100; i++) {
+        body(i, &elements[i]);
+    }
+}
+}  // namespace
+
+// Vita (from DuskOnVita, patch 91): fast=, bg-boxes (platforms/vita/src/
+// fast_bg_boxes.hpp). A ground of its own (a door, a bridge, a crate: cBgW) answers every query by
+// comparing it with the box around the whole ground first. Those boxes are kept side by side for the
+// used elements, in their order, and a query only visits the elements whose box it touches, with the
+// original body. cBgW::MakeNodeTree is the only writer of the boxes; it and cBgW::FreeArea tell
+// twv_bg_box_moved. verify: every element is visited, the kept boxes are compared with the grounds'
+// own, and an element that would have been left out must not have changed the query.
+#include "helpers/duskonvita/fast_bg_boxes.hpp"
+
+namespace {
+enum { TWV_FAST_BG_BOXES = 17 };
+
+twv::vita::bg_boxes::Table s_bgBoxes;
+u32 s_bgBoxesGeneration = 0; // the list (s_bgListGeneration) that the table was made from
+
+const cM3dGAab* bg_box_of(const dBgW_Base* bgw) {
+    return bgw->m_twvRootBox ? bgw->GetBnd() : NULL;
+}
+
+void bg_boxes_make(const cBgS_ChkElm* elements) {
+    if (s_bgBoxesGeneration == s_bgListGeneration) {
+        return;
+    }
+    s_bgBoxes.clear();
+    for (int i = 0; i < 0x100; i++) {
+        if ((s_bgListUsed[i >> 5] >> (i & 31)) & 1) {
+            const cM3dGAab* box = bg_box_of(elements[i].m_bgw_base_ptr);
+            s_bgBoxes.add(i, box ? &box->GetMinP()->x : NULL, box ? &box->GetMaxP()->x : NULL);
+        }
+    }
+    s_bgBoxesGeneration = s_bgListGeneration;
+}
+
+// verify: the table is the used elements in order, with their grounds' boxes.
+bool bg_boxes_right(const cBgS_ChkElm* elements) {
+    int place = 0;
+    for (int i = 0; i < 0x100; i++) {
+        if (!elements[i].ChkUsed()) {
+            continue;
+        }
+        const cM3dGAab* box = bg_box_of(elements[i].m_bgw_base_ptr);
+        if (place >= int(s_bgBoxes.count()) || int(s_bgBoxes.ground(place)) != i ||
+            !s_bgBoxes.same(place, box ? &box->GetMinP()->x : NULL, box ? &box->GetMaxP()->x : NULL))
+        {
+            return false;
+        }
+        place++;
+    }
+    return place == int(s_bgBoxes.count());
+}
+
+// The part of the world a query covers: what its first comparison with a ground's box uses.
+struct BgReach {
+    f32 low[3], high[3];
+};
+// Straight up or down through a point, between two heights.
+BgReach bg_column(const cXyz& at, f32 bottom, f32 top) {
+    return {{at.x, bottom, at.z}, {at.x, top, at.z}};
+}
+BgReach bg_line(const cM3dGLin& line) {
+    const cXyz& a = *line.GetStartP();
+    const cXyz& b = *line.GetEndP();
+    BgReach reach = {{a.x, a.y, a.z}, {b.x, b.y, b.z}};
+    for (int k = 0; k < 3; k++) {
+        if (reach.low[k] > reach.high[k]) {
+            const f32 swap = reach.low[k];
+            reach.low[k] = reach.high[k];
+            reach.high[k] = swap;
+        } else if (!(reach.low[k] <= reach.high[k])) { // an end that is no number leaves nothing out
+            reach.low[k] = reach.high[k] = NAN;
+        }
+    }
+    return reach;
+}
+BgReach bg_cylinder(const cM3dGCyl& cyl) { // cM3d_Cross_AabCyl
+    const cXyz& c = *cyl.GetCP();
+    return {{c.x - cyl.GetR(), c.y, c.z - cyl.GetR()}, {c.x + cyl.GetR(), c.y + cyl.GetH(), c.z + cyl.GetR()}};
+}
+
+// bg_list_for for a query that covers reach(): the elements that it touches. body returns whether the
+// element changed the query; reach() is asked again then.
+template <typename Reach, typename Body>
+inline void bg_near_for(const cBgS* owner, cBgS_ChkElm* elements, Reach reach, Body body) {
+    const int mode = twv_vita_fast_actor_mode(TWV_FAST_BG_BOXES);
+    if (mode == 0 || owner != s_bgListOwner) {
+        bg_list_for(owner, elements, body);
+        return;
+    }
+    bg_boxes_make(elements);
+    const u32 generation = s_bgListGeneration;
+    twv::vita::bg_boxes::Near near;
+    BgReach to = reach();
+    s_bgBoxes.near(to.low, to.high, near);
+    if (mode == 1) {
+        for (int place = near.from(0); place >= 0; place = near.from(place + 1)) {
+            const int i = s_bgBoxes.ground(place);
+            const bool changed = body(i, &elements[i]);
+            if (s_bgListGeneration != generation) {
+                for (int j = i + 1; j < 0x100; j++) {
+                    body(j, &elements[j]);
+                }
+                twv_vita_fast_actor_count(TWV_FAST_BG_BOXES, 2, -1);
+                return;
+            }
+            if (changed) {
+                to = reach();
+                s_bgBoxes.near(to.low, to.high, near);
+            }
+        }
+        twv_vita_fast_actor_count(TWV_FAST_BG_BOXES, 1, -1);
+        return;
+    }
+    bool wrong = !bg_boxes_right(elements);
+    for (int i = 0; i < 0x100; i++) {
+        if (body(i, &elements[i]) && s_bgListGeneration == generation) {
+            const int place = s_bgBoxes.place(i);
+            wrong |= place < 0 || !near.has(place);
+            to = reach();
+            s_bgBoxes.near(to.low, to.high, near);
+        }
+    }
+    twv_vita_fast_actor_count(TWV_FAST_BG_BOXES, 0, wrong);
+}
+
+// dBgS::WallCorrect and WallCorrectSort: three rounds of the used elements, by priority. correct() is
+// the element's own correction, which may move the actor; it returns whether it found a wall.
+template <typename Correct>
+inline void bg_near_walls(const cBgS* owner, cBgS_ChkElm* elements, dBgS_Acch* pacch, Correct correct) {
+    const auto asked = [&](int round, const cBgS_ChkElm* elm) {
+        dBgW_Base* pbgw = elm->m_bgw_base_ptr;
+        return elm->ChkUsed() && !pbgw->ChkNotReady() && pbgw->ChkPriority(round) &&
+               !pacch->ChkSameActorPid(elm->m_actor_id) &&
+               (!pacch->ChkMoveBGOnly() || (pbgw->ChkMoveBg() && !pbgw->ChkLock()));
+    };
+    const auto visit = [&](int round, int i, cBgS_ChkElm* elm) {
+        if (!asked(round, elm)) {
+            return false;
+        }
+        pacch->SetNowActorInfo(i, elm->m_bgw_base_ptr, elm->m_actor_id);
+        return correct(elm->m_bgw_base_ptr);
+    };
+    const int mode = twv_vita_fast_actor_mode(TWV_FAST_BG_BOXES);
+    if (mode == 0 || owner != s_bgListOwner) {
+        for (int round = 0; round < 3; round++) {
+            bg_list_for(owner, elements, [&](int i, cBgS_ChkElm* elm) { visit(round, i, elm); });
+        }
+        return;
+    }
+    bg_boxes_make(elements);
+    const u32 generation = s_bgListGeneration;
+    twv::vita::bg_boxes::Near near;
+    BgReach to = bg_cylinder(*pacch->GetWallBmdCylP());
+    s_bgBoxes.near(to.low, to.high, near);
+    // The actor moved: the elements still to visit are the ones its new cylinder touches.
+    const auto moved = [&]() {
+        const BgReach now = bg_cylinder(*pacch->GetWallBmdCylP());
+        if (memcmp(&now, &to, sizeof(to)) == 0) {
+            return false;
+        }
+        to = now;
+        s_bgBoxes.near(to.low, to.high, near);
+        return true;
+    };
+    if (mode == 1) {
+        for (int round = 0; round < 3; round++) {
+            for (int place = near.from(0); place >= 0; place = near.from(place + 1)) {
+                int i = s_bgBoxes.ground(place);
+                visit(round, i, &elements[i]);
+                if (s_bgListGeneration != generation) {
+                    for (; round < 3; round++, i = -1) {
+                        for (int j = i + 1; j < 0x100; j++) {
+                            visit(round, j, &elements[j]);
+                        }
+                    }
+                    twv_vita_fast_actor_count(TWV_FAST_BG_BOXES, 2, -1);
+                    return;
+                }
+                moved();
+            }
+        }
+        // Every element asked leaves its name in the actor's check: the last one's stays.
+        for (int round = 2; round >= 0; round--) {
+            for (int place = int(s_bgBoxes.count()) - 1; place >= 0; place--) {
+                const int i = s_bgBoxes.ground(place);
+                if (asked(round, &elements[i])) {
+                    pacch->SetNowActorInfo(i, elements[i].m_bgw_base_ptr, elements[i].m_actor_id);
+                    twv_vita_fast_actor_count(TWV_FAST_BG_BOXES, 1, -1);
+                    return;
+                }
+            }
+        }
+        twv_vita_fast_actor_count(TWV_FAST_BG_BOXES, 1, -1);
+        return;
+    }
+    bool wrong = !bg_boxes_right(elements);
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < 0x100; i++) {
+            const int place = s_bgBoxes.place(i);
+            const bool touched = place >= 0 && near.has(place);
+            const bool found = visit(round, i, &elements[i]);
+            const bool pushed = moved();
+            if ((found || pushed) && s_bgListGeneration == generation) {
+                wrong |= !touched;
+            }
+        }
+    }
+    twv_vita_fast_actor_count(TWV_FAST_BG_BOXES, 0, wrong);
+}
+}  // namespace
+
+void twv_bg_box_moved(dBgW_Base* bgw, bool boxed) {
+    bgw->m_twvRootBox = boxed;
+    // A table that is not of the current list is made again from the grounds.
+    if (bgw->ChkUsed() && s_bgBoxesGeneration == s_bgListGeneration) {
+        const cM3dGAab* box = bg_box_of(bgw);
+        s_bgBoxes.move(bgw->GetId(), box ? &box->GetMinP()->x : NULL, box ? &box->GetMaxP()->x : NULL);
+    }
+}
+#endif
+
 #if DEBUG
 int g_ground_counter;
 int g_line_counter;
@@ -149,6 +446,15 @@ void cBgS_ChkElm::Release() {
 
 static int l_SetCounter;
 
+#ifdef __vita__
+// The second thread goes through the elements for the shadows (d_drawlist.cpp), and some doors
+// register and release their ground while they are drawn.
+#include "helpers/vita_jobs.h"
+#define WAIT_FOR_SHADOWS() vita::jobs::wait(vita::jobs::Shadows)
+#else
+#define WAIT_FOR_SHADOWS()
+#endif
+
 bool cBgS::Regist(dBgW_Base* pbgw, fpc_ProcID actor_id, void* pactor) {
     if (pbgw == NULL) {
         // "cBgS::Regist() data is Null"
@@ -174,12 +480,16 @@ bool cBgS::Regist(dBgW_Base* pbgw, fpc_ProcID actor_id, void* pactor) {
     }
     #endif
 
+    WAIT_FOR_SHADOWS();
     int i = l_SetCounter;
     JUT_ASSERT(376, 0 <= i && i < 256);
 
     do {
         if (!m_chk_element[i].ChkUsed()) {
             m_chk_element[i].Regist2(pbgw, actor_id, pactor);
+#ifdef __vita__
+            bg_list_set(this, i, true);
+#endif
             pbgw->Regist(i);
 
             l_SetCounter = i + 1;
@@ -201,10 +511,18 @@ bool cBgS::Regist(dBgW_Base* pbgw, fpc_ProcID actor_id, void* pactor) {
     return true;
 }
 
+#ifdef __vita__
+void twv_bg_prisms_drop(const dBgW_Base* ground); // d_bg_w_kcol.cpp (from DuskOnVita, patch 92)
+#endif
+
 bool cBgS::Release(dBgW_Base* pbgw) {
     if (pbgw == NULL) {
         return 1;
     }
+    WAIT_FOR_SHADOWS();
+#ifdef __vita__
+    twv_bg_prisms_drop(pbgw);
+#endif
 
     int id = pbgw->GetId();
     if (pbgw->ChkUsed() && id >= 0 && id < 0x100 && m_chk_element[id].ChkUsed()) {
@@ -217,6 +535,9 @@ bool cBgS::Release(dBgW_Base* pbgw) {
         #endif
 
         m_chk_element[id].Release();
+#ifdef __vita__
+        bg_list_set(this, id, false);
+#endif
         pbgw->Release();
     } else {
         #if DEBUG
@@ -251,10 +572,15 @@ static u8 lbl_8074C7F8;
 #endif
 
 void cBgS::Ct() {
+    WAIT_FOR_SHADOWS();
     l_SetCounter = 0;
     for (int i = 0; i < 0x100; i++) {
         m_chk_element[i].Init();
     }
+#ifdef __vita__
+    bg_list_reset(this);
+    twv_bg_prisms_drop(NULL);
+#endif
 
     #if DEBUG
     lbl_8074C7F8 = 0;
@@ -263,6 +589,7 @@ void cBgS::Ct() {
 }
 
 void cBgS::Dt() {
+    WAIT_FOR_SHADOWS();
     for (int i = 0; i < 0x100; i++) {
         if (m_chk_element[i].ChkUsed()) {
             JUT_WARN(499, "%s", "cBgS::Dt() release error.");
@@ -275,6 +602,9 @@ void cBgS::Dt() {
     for (int i = 0; i < 0x100; i++) {
         m_chk_element[i].Init();
     }
+#ifdef __vita__
+    bg_list_reset(this);
+#endif
 }
 
 bool cBgS::LineCross(cBgS_LinChk* plinchk) {
@@ -282,6 +612,18 @@ bool cBgS::LineCross(cBgS_LinChk* plinchk) {
     plinchk->ClrHit();
     plinchk->PreCalc();
 
+#ifdef __vita__
+    bg_near_for(this, m_chk_element, [&] { return bg_line(*plinchk->GetLinP()); }, [&](int i, cBgS_ChkElm* elm) {
+        if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady() &&
+            !plinchk->ChkSameActorPid(elm->m_actor_id) && elm->m_bgw_base_ptr->LineCheck(plinchk))
+        {
+            plinchk->SetActorInfo(i, elm->m_bgw_base_ptr, elm->m_actor_id);
+            plinchk->SetHit();
+            return true;
+        }
+        return false;
+    });
+#else
     cBgS_ChkElm* elm = m_chk_element;
     for (int i = 0; i < 0x100; i++) {
         if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady() &&
@@ -292,6 +634,7 @@ bool cBgS::LineCross(cBgS_LinChk* plinchk) {
         }
         elm++;
     }
+#endif
 
     return plinchk->ChkHit();
 }
@@ -301,6 +644,19 @@ f32 cBgS::GroundCross(cBgS_GndChk* pgndchk) {
     pgndchk->ClearPi();
     pgndchk->PreCheck();
 
+#ifdef __vita__
+    bg_near_for(this, m_chk_element,
+                [&] { return bg_column(pgndchk->GetPointP(), pgndchk->GetNowY(), pgndchk->GetPointP().y); },
+                [&](int i, cBgS_ChkElm* elm) {
+        if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady() &&
+            !pgndchk->ChkSameActorPid(elm->m_actor_id) && elm->m_bgw_base_ptr->GroundCross(pgndchk))
+        {
+            pgndchk->SetActorInfo(i, elm->m_bgw_base_ptr, elm->m_actor_id);
+            return true;
+        }
+        return false;
+    });
+#else
     cBgS_ChkElm* elm = m_chk_element;
     for (int i = 0; i < 0x100; i++) {
         if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady() &&
@@ -310,6 +666,7 @@ f32 cBgS::GroundCross(cBgS_GndChk* pgndchk) {
         }
         elm++;
     }
+#endif
 
     return pgndchk->GetNowY();
 }
@@ -1187,6 +1544,9 @@ void dBgS::WallCorrect(dBgS_Acch* pacch) {
     pacch->CalcWallRR();
     pacch->CalcMovePosWork();
 
+#ifdef __vita__
+    bg_near_walls(this, m_chk_element, pacch, [&](dBgW_Base* pbgw) { return pbgw->WallCorrect(pacch); });
+#else
     for (int i = 0; i < 3; i++) {
         cBgS_ChkElm* elm = m_chk_element;
 
@@ -1204,6 +1564,7 @@ void dBgS::WallCorrect(dBgS_Acch* pacch) {
             elm++;
         }
     }
+#endif
 
     #if DEBUG
     if (m_hio.ChkAcchWallTimer()) {
@@ -1231,6 +1592,9 @@ void dBgS::WallCorrectSort(dBgS_Acch* pacch) {
     pacch->CalcWallRR();
     pacch->CalcMovePosWork();
 
+#ifdef __vita__
+    bg_near_walls(this, m_chk_element, pacch, [&](dBgW_Base* pbgw) { return pbgw->WallCorrectSort(pacch); });
+#else
     for (int i = 0; i < 3; i++) {
         cBgS_ChkElm* elm = m_chk_element;
 
@@ -1248,6 +1612,7 @@ void dBgS::WallCorrectSort(dBgS_Acch* pacch) {
             elm++;
         }
     }
+#endif
 
     #if DEBUG
     if (m_hio.ChkAcchWallTimer()) {
@@ -1274,6 +1639,23 @@ f32 dBgS::RoofChk(dBgS_RoofChk* proof) {
 
     proof->Init();
 
+#ifdef __vita__
+    bg_near_for(this, m_chk_element,
+                [&] { return bg_column(*proof->GetPosP(), proof->GetPosP()->y, proof->GetNowY()); },
+                [&](int i, cBgS_ChkElm* elm) {
+        if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady()) {
+            if (!proof->ChkSameActorPid(elm->m_actor_id)) {
+                dBgW_Base* pbgw = elm->m_bgw_base_ptr;
+
+                if (pbgw->RoofChk(proof)) {
+                    proof->SetActorInfo(i, elm->m_bgw_base_ptr, elm->m_actor_id);
+                    return true;
+                }
+            }
+        }
+        return false;
+    });
+#else
     cBgS_ChkElm* elm = m_chk_element;
     for (int i = 0; i < 0x100; i++) {
         if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady()) {
@@ -1287,6 +1669,7 @@ f32 dBgS::RoofChk(dBgS_RoofChk* proof) {
         }
         elm++;
     }
+#endif
 
     #if DEBUG
     if (m_hio.ChkAcchWallTimer()) {
@@ -1316,6 +1699,27 @@ bool dBgS::SplGrpChk(dBgS_SplGrpChk* pspl) {
     bool ret = false;
     pspl->Init();
 
+#ifdef __vita__
+    bg_near_for(this, m_chk_element,
+                [&] { return bg_column(pspl->GetPosP(), pspl->GetHeight(), pspl->GetRoof()); },
+                [&](int i, cBgS_ChkElm* elm) {
+        if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady()) {
+            if (!pspl->ChkSameActorPid(elm->m_actor_id)) {
+                dBgW_Base* pbgw = elm->m_bgw_base_ptr;
+
+                if (!pspl->ChkMoveBGOnly() || (pbgw->ChkMoveBg() && !pbgw->ChkLock())) {
+                    if (pbgw->SplGrpChk(pspl)) {
+                        ret = true;
+                        pspl->SetActorInfo(i, elm->m_bgw_base_ptr, elm->m_actor_id);
+                        pspl->OnFind();
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    });
+#else
     cBgS_ChkElm* elm = m_chk_element;
     for (int i = 0; i < 0x100; i++) {
         if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady()) {
@@ -1333,6 +1737,7 @@ bool dBgS::SplGrpChk(dBgS_SplGrpChk* pspl) {
         }
         elm++;
     }
+#endif
 
     #if DEBUG
     if (m_hio.ChkAcchWallTimer()) {
@@ -1366,6 +1771,20 @@ bool dBgS::SphChk(dBgS_SphChk* psphchk, void* param_1) {
     bool ret = false;
     psphchk->Init();
 
+#ifdef __vita__
+    bg_list_for(this, m_chk_element, [&](int i, cBgS_ChkElm* elm) {
+        if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady()) {
+            if (!psphchk->ChkSameActorPid(elm->m_actor_id)) {
+                dBgW_Base* pbgw = elm->m_bgw_base_ptr;
+
+                if (pbgw->SphChk(psphchk, param_1)) {
+                    psphchk->SetActorInfo(i, elm->m_bgw_base_ptr, elm->m_actor_id);
+                    ret = true;
+                }
+            }
+        }
+    });
+#else
     cBgS_ChkElm* elm = m_chk_element;
     for (int i = 0; i < 0x100; i++) {
         if (elm->ChkUsed() && !elm->m_bgw_base_ptr->ChkNotReady()) {
@@ -1380,6 +1799,7 @@ bool dBgS::SphChk(dBgS_SphChk* psphchk, void* param_1) {
         }
         elm++;
     }
+#endif
 
     #if DEBUG
     if (m_hio.ChkAcchWallTimer()) {

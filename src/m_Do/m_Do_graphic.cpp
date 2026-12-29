@@ -5,6 +5,9 @@
 
 #include <cstdio>
 
+#ifdef __vita__
+#include "helpers/batch.hpp"
+#endif
 #include "d/dolzel.h" // IWYU pragma: keep
 
 #include <base/PPCArch.h>
@@ -59,6 +62,20 @@
 #include "helpers/vita_jobs.h"
 #include "helpers/vita_settings.h"
 void vitaDrawSky(bool sky);
+namespace vita {
+extern void (*skyWaits)();
+}
+
+// The sky after the solid terrain, and only where there is none: its clouds are large and mostly hidden
+static void drawWaitingSky() {
+    vita::skyWaits = NULL;
+    vitaDrawSky(true);
+    dComIfGd_drawOpaListSky();
+    dComIfGd_drawXluListSky();
+    vitaDrawSky(false);
+    J3DShape::resetVcdVatCache();
+    j3dSys.setDrawModeOpaTexEdge();
+}
 void vitaOcclusion(uint32_t mode, float strength, float nearZ, float farZ, float scaleY);
 #endif
 
@@ -1989,7 +2006,7 @@ static void retry_captue_frame(view_class* param_0, view_port_class* param_1, in
         var_r24 = width >> 1;
         var_r23 = height >> 1;
         GXSetTexCopySrc(x_orig, y_orig_pos, width, height);
-#if defined(TARGET_PC) && !defined(__vita__)
+#if TARGET_PC
         GXSetTexCopyDst(width, height, (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_FALSE);
 #else
         GXSetTexCopyDst(var_r24, var_r23, (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_TRUE);
@@ -2377,19 +2394,26 @@ int mDoGph_Painter() {
             fapGm_HIO_c::startCpuTimer();
             #endif
 
+#ifdef __vita__
+            vita::skyWaits = drawWaitingSky;
+#endif
             GX_DEBUG_GROUP(dComIfGd_drawOpaListBG);
             GX_DEBUG_GROUP(dComIfGd_drawOpaListDarkBG);
             GX_DEBUG_GROUP(dComIfGd_drawOpaListMiddle);
 #ifdef __vita__
-            // The sky after the terrain, and only where there is none: its clouds are large and mostly hidden
-            vitaDrawSky(true);
-            GX_DEBUG_GROUP(dComIfGd_drawOpaListSky);
-            GX_DEBUG_GROUP(dComIfGd_drawXluListSky);
-            vitaDrawSky(false);
+            if (vita::skyWaits != NULL) {
+                drawWaitingSky();
+            }
 #endif
 
             if (fapGmHIO_getParticle()) {
+#ifdef __vita__
+                vita::particlesFollow = true;
+#endif
                 GX_DEBUG_GROUP(dComIfGp_particle_drawFogPri0_B, &draw_info);
+#ifdef __vita__
+                vita::particlesFollow = false;
+#endif
             }
 
             if (fapGmHIO_getParticle()) {
@@ -2454,7 +2478,13 @@ int mDoGph_Painter() {
             GX_DEBUG_GROUP(dComIfGd_drawXluListDarkBG);
 
             if (fapGmHIO_getParticle()) {
+#ifdef __vita__
+                vita::particlesFollow = true;
+#endif
                 GX_DEBUG_GROUP(dComIfGp_particle_drawFogPri0_A, &draw_info);
+#ifdef __vita__
+                vita::particlesFollow = false;
+#endif
                 GX_DEBUG_GROUP(dComIfGp_particle_drawNormalPri0_A, &draw_info);
             }
 
@@ -2534,7 +2564,13 @@ int mDoGph_Painter() {
                 #endif
 
                 if (fapGmHIO_getParticle()) {
+#ifdef __vita__
+                    vita::particlesFollow = true;
+#endif
                     GX_DEBUG_GROUP(dComIfGp_particle_drawFogPri4, &draw_info);
+#ifdef __vita__
+                    vita::particlesFollow = false;
+#endif
                     GX_DEBUG_GROUP(dComIfGp_particle_drawProjection, &draw_info);
                 }
 
@@ -2574,12 +2610,18 @@ int mDoGph_Painter() {
                 GXSetClipMode(GX_CLIP_ENABLE);
 
                 if (fapGmHIO_getParticle()) {
+#ifdef __vita__
+                    vita::particlesFollow = true;
+#endif
                     GX_DEBUG_GROUP(dComIfGp_particle_drawFogPri1, &draw_info);
                     GX_DEBUG_GROUP(dComIfGp_particle_draw, &draw_info);
                     GX_DEBUG_GROUP(dComIfGp_particle_drawFogPri2, &draw_info);
                     GX_DEBUG_GROUP(dComIfGp_particle_drawFog, &draw_info);
                     GX_DEBUG_GROUP(dComIfGp_particle_drawFogPri3, &draw_info);
                     GX_DEBUG_GROUP(dComIfGp_particle_drawP1, &draw_info);
+#ifdef __vita__
+                    vita::particlesFollow = false;
+#endif
                     GX_DEBUG_GROUP(dComIfGp_particle_drawDarkworld, &draw_info);
                 }
 
@@ -2677,6 +2719,9 @@ int mDoGph_Painter() {
                 fapGm_HIO_c::startCpuTimer();
                 #endif
 
+#ifdef __vita__
+                vitaNoMoreDepths();
+#endif
                 GX_DEBUG_GROUP(mDoGph_gInf_c::getBloom()->draw);
                 j3dSys.setViewMtx(camera_p->view.viewMtx);
                 GXSetProjection(camera_p->view.projMtx, GX_PERSPECTIVE);

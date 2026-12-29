@@ -132,6 +132,10 @@ public:
     /* 0x0E */ s16 m_diff_ShapeAngleY;
     /* 0x10 */ PushPull_CallBack m_pushPull_Callback;
     /* 0x14 */ bool m_pushPull_Ok;
+#ifdef __vita__
+    // Vita (from DuskOnVita, patch 91): GetBnd() is the box that this ground's queries test first (cBgW).
+    bool m_twvRootBox = false;
+#endif
 };  // Size: 0x18
 
 #endif /* D_BG_D_BG_W_BASE_H */

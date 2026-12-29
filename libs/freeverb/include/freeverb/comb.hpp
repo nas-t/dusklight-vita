@@ -27,6 +27,7 @@ private:
 	float	*buffer;
 	int		bufsize;
 	int		bufidx;
+	friend struct twv_reverb_access; // the Vita's mixer, see DuskDsp.cpp
 };
 
 

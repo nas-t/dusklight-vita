@@ -360,7 +360,16 @@ void J3DModel::calcDiffTexMtx() {
     }
 }
 
+#ifdef __vita__
+extern "C" {
+u32 twv_gd_model_serial = 0;  // One model's diff, during which nothing changes a light
+}
+#endif
+
 void J3DModel::diff() {
+#ifdef __vita__
+    ++twv_gd_model_serial;
+#endif
     u16 matNum = mModelData->getMaterialNum();
     for (u16 i = 0; i < matNum; i++) {
         j3dSys.setMatPacket(&mMatPacket[i]);
@@ -442,7 +451,16 @@ void J3DModel::calcAnmMtx() {
     }
 }
 
+#ifdef __vita__
+extern s16 twv_calc_last_joint; // J3DJoint.cpp (patch 0097 of DuskOnVita)
+#endif
+
 void J3DModel::calcWeightEnvelopeMtx() {
+#ifdef __vita__
+    if (twv_calc_last_joint >= 0) {
+        return; // made with the other joints
+    }
+#endif
     if (getModelData()->getWEvlpMtxNum() != 0 && !checkFlag(J3DMdlFlag_EnableLOD)) {
         if (!getModelData()->checkFlag(0x100)) {
             mMtxBuffer->calcWeightEnvelopeMtx();

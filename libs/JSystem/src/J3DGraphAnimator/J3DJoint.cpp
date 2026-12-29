@@ -80,6 +80,36 @@ void J3DMtxCalcCalcTransformSoftimage::calcTransform(J3DTransformInfo const& tra
     }
 }
 
+#ifdef __vita__
+// Vita (from DuskOnVita, patch 95): fast=, joints, the switch "joints" of
+// platforms/vita/src/fast_actors.hpp. The same joint matrices in fewer steps (runtime/fast_joints.hpp).
+#include "JSystem/JMath/JMATrigonometric.h"
+#include "helpers/duskonvita/fast_joints.hpp"
+extern "C" {
+int twv_fast_joints_mode = 1; // 1 on, 2 verify; set by fast_actors.cpp, read by every joint
+void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+}
+static constexpr int TwvFastJoints = 21; // FastJoints
+
+static const f32* twvSinCos(s16 angle) {
+    return &JMath::sincosTable_.table[static_cast<u16>(angle) >> 3].first;
+}
+
+static void twvJointProduct(const J3DTransformInfo& transInfo, Mtx out, Mtx copy) {
+    const S16Vec& angles = transInfo.mRotation;
+    twv::vita::jointProduct(J3DSys::mCurrentMtx, twvSinCos(angles.x), twvSinCos(angles.y), twvSinCos(angles.z),
+                            &transInfo.mTranslate.x, out, copy);
+}
+
+[[gnu::noinline]] static bool twvJointDiffers(const J3DTransformInfo& transInfo, Mtx parent, Mtx product, u8 scaleFlag) {
+    Mtx made;
+    MTXCopy(parent, J3DSys::mCurrentMtx);
+    twvJointProduct(transInfo, made, made);
+    MTXCopy(product, J3DSys::mCurrentMtx);
+    return memcmp(made, product, sizeof made) != 0 || scaleFlag != 1;
+}
+#endif
+
 void J3DMtxCalcCalcTransformMaya::calcTransform(J3DTransformInfo const& transInfo) {
     J3DJoint* joint = J3DMtxCalc::getJoint();
     J3DMtxBuffer* mtxBuf = J3DMtxCalc::getMtxBuffer();
@@ -87,6 +117,21 @@ void J3DMtxCalcCalcTransformMaya::calcTransform(J3DTransformInfo const& transInf
     u16 jntNo = joint->getJntNo();
 
     MtxP anmMtx = mtxBuf->getAnmMtx(jntNo);
+
+#ifdef __vita__
+    const bool twvPlain = twv_fast_joints_mode != 0 && twv::vita::jointScaleIsOne(&transInfo.mScale.x) &&
+                          (joint->getScaleCompensate() != 1 || twv::vita::jointScaleIsOne(&J3DSys::mParentS.x));
+    if (twvPlain && twv_fast_joints_mode == 1) {
+        twvJointProduct(transInfo, J3DSys::mCurrentMtx, anmMtx);
+        mtxBuf->setScaleFlag(jntNo, 1);
+        J3DSys::mParentS = transInfo.mScale;
+        return;
+    }
+    Mtx twvParent;
+    if (twvPlain) {
+        MTXCopy(J3DSys::mCurrentMtx, twvParent);
+    }
+#endif
 
     J3DGetTranslateRotateMtx(transInfo, anmMtx);
 
@@ -122,6 +167,12 @@ void J3DMtxCalcCalcTransformMaya::calcTransform(J3DTransformInfo const& transInf
     J3DSys::mParentS.x = transInfo.mScale.x;
     J3DSys::mParentS.y = transInfo.mScale.y;
     J3DSys::mParentS.z = transInfo.mScale.z;
+#ifdef __vita__
+    if (twvPlain) { // verify
+        twv_vita_fast_actor_count(TwvFastJoints, 0,
+                                  twvJointDiffers(transInfo, twvParent, anmMtx, mtxBuf->getScaleFlag(jntNo)));
+    }
+#endif
 }
 
 void J3DJoint::appendChild(J3DJoint* pChild) {
@@ -191,7 +242,92 @@ void J3DJoint::entryIn() {
 
 DUSK_GAME_DATA J3DMtxCalc* J3DJoint::mCurrentMtxCalc;
 
+#ifdef __vita__
+// The walk below (recursiveCalc), which every joint of the model goes through: brothers are visited in a loop,
+// and share the copy of their parent's matrix unless a callback, which may change it, runs between them.
+static void twvWalk(J3DJoint* joint) {
+    Mtx parentMtx;
+    Vec current, parent;
+    bool kept = false;
+    do {
+        if (!kept) {
+            twv::vita::jointCopy(J3DSys::mCurrentMtx, parentMtx);
+            current = J3DSys::mCurrentS;
+            parent = J3DSys::mParentS;
+        }
+        J3DMtxCalc* const own = joint->getMtxCalc();
+        J3DMtxCalc* const before = joint->getCurrentMtxCalc();
+        if (own != NULL) {
+            joint->setCurrentMtxCalc(own);
+        }
+        if (J3DMtxCalc* const calc = own != NULL ? own : before) {
+            J3DMtxCalc::setJoint(joint);
+            calc->calc();
+        }
+        const J3DJointCallBack callback = joint->getCallBack();
+        if (callback != NULL) {
+            callback(joint, 0);
+        }
+        if (J3DJoint* const child = joint->getChild()) {
+            twvWalk(child);
+        }
+        twv::vita::jointCopy(parentMtx, J3DSys::mCurrentMtx);
+        J3DSys::mCurrentS = current;
+        J3DSys::mParentS = parent;
+        if (own != NULL && before != NULL) {
+            joint->setCurrentMtxCalc(before);
+        }
+        if (callback != NULL) {
+            callback(joint, 1);
+        }
+        kept = callback == NULL;
+        joint = joint->getYounger();
+    } while (joint != NULL);
+}
+#endif
+
+#ifdef __vita__
+// From DuskOnVita, patch 0097 (MIT): the last joint that the calc of a model makes, each joint down to it
+// being the first child of the one before (m_Do_ext.cpp checks it); -1, every joint.
+s16 twv_calc_last_joint = -1;
+
+// The same steps as the walk for these joints. A callback is not told that a joint is done (1): the crowd's does
+// nothing then.
+void twvWalkToLastJoint(J3DJoint* joint) {
+    Mtx rootMtx;
+    MTXCopy(J3DSys::mCurrentMtx, rootMtx);
+    const Vec current = J3DSys::mCurrentS;
+    const Vec parent = J3DSys::mParentS;
+    J3DMtxCalc* const before = joint->getCurrentMtxCalc();
+    for (;;) {
+        if (joint->getMtxCalc() != NULL) {
+            joint->setCurrentMtxCalc(joint->getMtxCalc());
+        }
+        J3DMtxCalc::setJoint(joint);
+        joint->getCurrentMtxCalc()->calc();
+        if (joint->getCallBack() != NULL) {
+            joint->getCallBack()(joint, 0);
+        }
+        if (joint->getJntNo() == twv_calc_last_joint) {
+            break;
+        }
+        joint = joint->getChild();
+    }
+    joint->setCurrentMtxCalc(before);
+    MTXCopy(rootMtx, J3DSys::mCurrentMtx);
+    J3DSys::mCurrentS = current;
+    J3DSys::mParentS = parent;
+}
+#endif
+
 void J3DJoint::recursiveCalc() {
+#ifdef __vita__
+    if (twv_fast_joints_mode == 1) { // called for a model's root only
+        twvWalk(this);
+        twv_vita_fast_actor_count(TwvFastJoints, 1, -1);
+        return;
+    }
+#endif
     J3DMtxCalc* prevMtxCalc = NULL;
     Mtx prevCurrentMtx;
     MTXCopy(J3DSys::mCurrentMtx, prevCurrentMtx);

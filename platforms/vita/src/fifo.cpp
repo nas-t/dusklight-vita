@@ -8,10 +8,12 @@
 
 #include "gx/command_processor.hpp"
 #include "gx/fifo.hpp"
+#include "../../../extern/aurora/lib/dolphin/gx/__gx.h"
 
 #include <arm_neon.h>
 #include <algorithm>
 #include <atomic>
+#include <vector>
 #include <bit>
 #include <cstdlib>
 #include <cstring>
@@ -439,6 +441,34 @@ void vitaBeginLeaves(const batch::LeafTemplate& tpl) {
     aurora::gx::fifo::write_data(tpl.indices, tpl.vtxCount * 2);
 }
 
+bool vitaLeafCopies = true;
+static std::vector<LeafCopy> sLeaves;
+
+void vitaAddLeaf(const Mtx matrix, GXColor color) {
+    color.a = 255;
+    LeafCopy& copy = sLeaves.emplace_back();
+    std::memcpy(copy.matrix, matrix, sizeof(Mtx));
+    copy.color = color;
+}
+
+bool vitaDrawLeaves(const batch::LeafTemplate& tpl) {
+    if (sLeaves.empty()) {
+        return false;
+    }
+    if (__gx->dirtyState != 0) {  // As in GXBegin
+        __GXSetDirtyState();
+    }
+    aurora::gx::fifo::write_u8(GX_AURORA);
+    aurora::gx::fifo::write_u16(0x00f3);
+    aurora::gx::fifo::write_u16(tpl.uniqueCount);
+    aurora::gx::fifo::write_u16(tpl.vtxCount);
+    aurora::gx::fifo::write_u32(sLeaves.size());
+    aurora::gx::fifo::write_data(tpl.indices, tpl.vtxCount * 2);
+    aurora::gx::fifo::write_data(sLeaves.data(), sLeaves.size() * sizeof(LeafCopy));
+    sLeaves.clear();
+    return true;
+}
+
 void vitaEndLeaves() {
     aurora::gx::fifo::write_u8(GX_AURORA);
     aurora::gx::fifo::write_u16(0x00f1);
@@ -453,6 +483,17 @@ void vitaOcclusion(uint32_t mode, float strength, float nearZ, float farZ, float
     for (float value : {strength, nearZ, farZ, scaleY}) {
         aurora::gx::fifo::write_f32(value);
     }
+}
+
+void vitaNoMoreDepths() {
+    aurora::gx::fifo::write_u8(GX_AURORA);
+    aurora::gx::fifo::write_u16(0x00f5);
+}
+
+void vitaMapPicture(bool keep) {
+    aurora::gx::fifo::write_u8(GX_AURORA);
+    aurora::gx::fifo::write_u16(0x00f4);
+    aurora::gx::fifo::write_u8(keep);
 }
 
 void vitaDrawSky(bool sky) {

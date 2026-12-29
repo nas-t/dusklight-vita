@@ -763,7 +763,11 @@ void daNpcPasser_c::setBaseMtx() {
     mDoMtx_stack_c::transS(current.pos.x, mPosY, current.pos.z);
     mDoMtx_stack_c::YrotM(shape_angle.y);
     mpMorf->getModel()->setBaseTRMtx(mDoMtx_stack_c::get());
+#ifdef __vita__
+    mpMorf->modelCalcHead(3); // setAttention reads the head (patch 0097 of DuskOnVita)
+#else
     mpMorf->modelCalc();
+#endif
     setAttention(m_type);
 }
 

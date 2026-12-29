@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <memory>
 #include <vector>
 
 namespace vita {
@@ -64,9 +65,17 @@ enum LayoutBit : uint32_t {
     LayoutColor1 = 1 << 5,
     LayoutTex0 = 1 << 6,    // up to bit 13
     LayoutLine = 1 << 14,   // other end and corner of a line or point
+    LayoutCopies = 1 << 15,  // a second stream with a LeafCopy for each copy
 };
 uint32_t layoutStride(uint32_t layout);
 uint32_t layoutOf(const aurora::gx::ShaderConfig& config);
+
+// A constant of the fragment stage that makes the shader shorter when it is 0 or 1
+struct ConstantUse {
+    Uni kind;
+    uint8_t index, parts;  // 1: color, 2: alpha
+    uint16_t reg;
+};
 
 struct Program {
     GLuint id = 0;
@@ -76,7 +85,16 @@ struct Program {
     uint16_t vertexSize = 0, fragmentSize = 0;  // float4 registers
     std::vector<UniformItem> vertex, fragment;
     aurora::gx::ShaderInfo info;
+    // The same program for certain values of these constants, with the same registers. None: there is no such program
+    std::vector<ConstantUse> constants;
+    std::vector<std::pair<uint64_t, const Program*>> variants;
+    std::unique_ptr<aurora::gx::ShaderConfig> config;
+    uint64_t vertexHash = 0;
+    bool replaceAlpha = false;
 };
+// What of the constants is 0 or 1, two bits for each color and each alpha, and the program for that
+uint64_t knownConstants(const Program& program, const float (*registers)[4]);
+const Program& findVariant(const Program& program, uint64_t known);
 
 // The program for the state of GX, not usable while its shaders are compiled, unless `wait`. `sameLights`: per channel, whether alpha has the same lights as the color
 // Fills hash if it is 0: what the attributes of the config are
@@ -92,6 +110,8 @@ void initShaders();
 
 void flushDraws();
 void setSky(bool on);  // See vitaDrawSky
+void mapPicture(bool keep);  // See vitaMapPicture
+void noMoreDepths();  // See vitaNoMoreDepths
 // Darkens corners and what lies close to something else, from the depths so far. For an ordinary perspective
 void drawOcclusion(bool only, float strength, float nearZ, float farZ, float scaleY);
 void initRenderer();
@@ -101,6 +121,9 @@ void endFrame();  // Shows the picture
 void drawVertices(GXPrimitive prim, GXVtxFmt fmt, uint32_t vertexCount, const uint8_t* vertices, const uint16_t* indices,
                   uint32_t indexCount, bool isStatic);
 uint32_t vertexSize(GXVtxFmt fmt);  // in the command stream
+// Triangles drawn once for every LeafCopy. In the last color of the vertices, 255 stands for the color of the copy
+void drawCopies(GXVtxFmt fmt, uint32_t vertexCount, const uint8_t* vertices, const uint8_t* indices, uint32_t indexCount,
+                const uint8_t* copies, uint32_t copyCount);
 void* streamAlloc(uint32_t size);
 
 struct FrameStats {

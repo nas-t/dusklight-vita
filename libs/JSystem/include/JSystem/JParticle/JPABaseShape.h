@@ -7,6 +7,7 @@
 struct ParticleDrawCtx {
     bool batch;     // off = immediate mode
     bool useTexMtx; // UVs transformed by texMtx
+    bool twoUvs;    // plain UVs in GX_VA_TEX0, transformed ones in GX_VA_TEX1
     bool useClr0;   // prm color in GX_VA_CLR0
     bool useClr1;   // env color in GX_VA_CLR1
     float age;

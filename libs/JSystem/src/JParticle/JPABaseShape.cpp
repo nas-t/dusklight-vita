@@ -380,6 +380,11 @@ void JPALoadTexAnm(JPAEmitterWorkData* work) {
 
 void JPALoadTexAnm(JPAEmitterWorkData* work, JPABaseParticle* ptcl JPA_DRAW_CTX_PARAM) {
     ZoneScoped;
+#ifdef __vita__
+    if (ctx->batch) {
+        return;  // batch_by_texture has loaded it
+    }
+#endif
     work->mpResMgr->load(work->mpRes->getTexIdx(ptcl->mTexAnmIdx), GX_TEXMAP0);
 }
 
@@ -527,7 +532,7 @@ static void emit_batch_quad(JPAEmitterWorkData* work, const ParticleDrawCtx* ctx
                               vcombine_f32(vget_high_f32(a.val[0]), vget_high_f32(b.val[0])),
                               vcombine_f32(vget_high_f32(a.val[1]), vget_high_f32(b.val[1]))}};
     }();
-    u32 out[8 * 7 + 1];
+    u32 out[8 * 9 + 1];
     u32* o = out;
     u32 clr0, clr1;
     memcpy(&clr0, &ctx->clr0, 4);
@@ -542,6 +547,10 @@ static void emit_batch_quad(JPAEmitterWorkData* work, const ParticleDrawCtx* ctx
         if (ctx->useClr0) *o++ = clr0;
         if (ctx->useClr1) *o++ = clr1;
         float32x2_t uv = vld1_f32(info.vtxUv[i]);
+        if (ctx->twoUvs) {
+            vst1_u8(reinterpret_cast<u8*>(o), vrev32_u8(vreinterpret_u8_f32(uv)));
+            o += 2;
+        }
         if (ctx->useTexMtx) {
             const f32 s = info.vtxUv[i][0], t = info.vtxUv[i][1];
             const f32 moved[2] = {tm[0][0] * s + tm[0][1] * t + tm[0][3], tm[1][0] * s + tm[1][1] * t + tm[1][3]};
@@ -574,6 +583,9 @@ static void emit_batch_quad(JPAEmitterWorkData* work, const ParticleDrawCtx* ctx
         }
         if (ctx->useClr1) {
             GXColor4u8(ctx->clr1.r, ctx->clr1.g, ctx->clr1.b, ctx->clr1.a);
+        }
+        if (ctx->twoUvs) {
+            GXTexCoord2f32(info.vtxUv[i][0], info.vtxUv[i][1]);
         }
         GXTexCoord2f32(texS, texT);
     }
@@ -1032,9 +1044,13 @@ void JPADrawDBillboard(JPAEmitterWorkData* param_0, JPABaseParticle* param_1 JPA
     local_60[2][2] = 1.0f;
     local_60[2][3] = local_88.z;
     local_60[0][2] = local_60[1][2] = local_60[2][0] = local_60[2][1] = 0.0f;
+#if TARGET_PC
+    submit_particle_quad(param_0, ctx, local_60, jpa_dl, sizeof(jpa_dl));
+#else
     GXLoadPosMtxImm(local_60, 0);
     p_prj[param_0->mPrjType](param_0, local_60);
     GXCallDisplayList(jpa_dl, sizeof(jpa_dl));
+#endif
 }
 
 void JPADrawRotation(JPAEmitterWorkData* param_0, JPABaseParticle* param_1 JPA_DRAW_CTX_PARAM) {

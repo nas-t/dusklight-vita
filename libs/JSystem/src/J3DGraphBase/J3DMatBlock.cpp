@@ -466,7 +466,49 @@ void J3DColorBlockLightOn::diffColorChan() {
     mColorChan[3].load();
 }
 
+#ifdef __vita__
+// Vita (from DuskOnVita, patch 83, --vita-fast-gd-blocks): the lights and the fog, the same for all the
+// materials of a model, are encoded once and copied (twilight-vita:
+// platforms/vita/src/fast_gd_blocks.hpp).
+#include "helpers/duskonvita/fast_gd_blocks.hpp"
+extern "C" unsigned char twv_fast_gd_blocks; // J3DMaterial.cpp: 1 while a diff may use them
+extern "C" u32 twv_gd_model_serial;          // J3DModel.cpp: one more for every model's diff
+static_assert(sizeof(J3DLightInfo) == 0x34 && sizeof(J3DFogInfo) == 0x2C);
+static twv::vita::gd::KeptBlock<sizeof(J3DLightInfo) / 4, twv::vita::gd::LightBytes>
+    sTwvLight[twv::vita::gd::MaxLights];
+static twv::vita::gd::KeptLights sTwvLights;
+static twv::vita::gd::KeptBlock<sizeof(J3DFogInfo) / 4, twv::vita::gd::FogMaxBytes> sTwvFog;
+
+static void twvDiffLights(J3DLightObj* const* lights, u32 lightObjNum) {
+    u8* const start = __GDCurrentDL->ptr;
+    const void* const* const list = reinterpret_cast<const void* const*>(lights);
+    __GDCurrentDL->ptr += sTwvLights.put(twv_gd_model_serial, list, lightObjNum, start);
+    if (__GDCurrentDL->ptr != start) {
+        return;
+    }
+    for (u32 i = 0; i < lightObjNum; i++) {
+        if (lights[i] == NULL) {
+            continue;
+        }
+        const J3DLightInfo* const info = lights[i]->getLightInfo();
+        u8* const light = __GDCurrentDL->ptr;
+        __GDCurrentDL->ptr += sTwvLight[i].put(info, light);
+        if (__GDCurrentDL->ptr == light) {
+            lights[i]->load(i);
+            sTwvLight[i].keep(info, light, __GDCurrentDL->ptr - light);
+        }
+    }
+    sTwvLights.keep(twv_gd_model_serial, list, lightObjNum, start, __GDCurrentDL->ptr - start);
+}
+#endif
+
 void J3DColorBlockLightOn::diffLightObj(u32 lightObjNum) {
+#ifdef __vita__
+    if (twv_fast_gd_blocks && lightObjNum <= twv::vita::gd::MaxLights) {
+        twvDiffLights(mLight, lightObjNum);
+        return;
+    }
+#endif
     for (u32 i = 0; i < lightObjNum; i ++) {
         if (mLight[i] != NULL) {
             mLight[i]->load(i);
@@ -1550,6 +1592,18 @@ void J3DPEBlockFull::patch() {
 
 void J3DPEBlockFull::diffFog() {
     GDOverflowCheck(0x37);
+#ifdef __vita__
+    if (twv_fast_gd_blocks) {
+        const J3DFogInfo* const info = &mFog;
+        u8* const start = __GDCurrentDL->ptr;
+        __GDCurrentDL->ptr += sTwvFog.put(info, start);
+        if (__GDCurrentDL->ptr == start) {
+            mFog.load();
+            sTwvFog.keep(info, start, __GDCurrentDL->ptr - start);
+        }
+        return;
+    }
+#endif
     mFog.load();
 }
 

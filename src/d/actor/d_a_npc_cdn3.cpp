@@ -1318,11 +1318,19 @@ void daNpcCdn3_c::setMtx() {
     mDoMtx_stack_c::YrotM(shape_angle.y);
     mpMorf->getModel()->setBaseTRMtx(mDoMtx_stack_c::get());
     field_0xa9c = 0;
+#ifdef __vita__
+    mpMorf->modelCalcHead(3); // setAttention reads the head, lookat joints 1 to 3 (patch 0097 of DuskOnVita)
+#else
     mpMorf->modelCalc();
+#endif
     setAttention(m_type);
     lookat();
     field_0xa9c = 1;
+#ifdef __vita__
+    mpMorf->modelCalcHead(3, true); // field_0xa9c is read by nobody
+#else
     mpMorf->modelCalc();
+#endif
     setAttention(m_type);
 }
 

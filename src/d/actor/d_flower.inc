@@ -988,10 +988,22 @@ void dFlower_packet_c::draw() {
                 }
 
                 if (!open) {
-                    LEAVES_BEGIN(tpl);
-                    GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
                     open = true;
+#ifdef __vita__
+                    if (!vitaLeafCopies)
+#endif
+                    {
+                        LEAVES_BEGIN(tpl);
+                        GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                    }
                 }
+#ifdef __vita__
+                if (vitaLeafCopies) {
+                    Mtx between;
+                    vitaAddLeaf(dusk::interp::lookup_replacement(flower->m_modelMtx, between) ? between : flower->m_modelMtx, hana00_amb_color(flower, tevstr));
+                    continue;
+                }
+#endif
                 split_batch(emitted, LEAF_CORNERS(tpl));
 
                 Mtx interpMtx;
@@ -999,6 +1011,16 @@ void dFlower_packet_c::draw() {
                 transform_positions(tpl, reinterpret_cast<Vec*>(l_flowerPos), mtx, xfPos);
                 flower_emit(tpl, xfPos, hana00_amb_color(flower, tevstr));
             }
+#ifdef __vita__
+            if (open && vitaLeafCopies) {
+                GXLoadPosMtxImm(j3dSys.getViewMtx(), GX_PNMTX0);
+                if (vitaDrawLeaves(tpl)) {
+                    flower_emit(tpl, reinterpret_cast<Vec*>(l_flowerPos), {255, 255, 255, 255});
+                }
+                GXLoadPosMtxImm(identity, GX_PNMTX0);
+                open = false;
+            }
+#endif
             if (open) {
                 GXEnd();
                 LEAVES_END();
@@ -1076,10 +1098,22 @@ void dFlower_packet_c::draw() {
                 }
 
                 if (!open) {
-                    LEAVES_BEGIN(tpl);
-                    GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
                     open = true;
+#ifdef __vita__
+                    if (!vitaLeafCopies)
+#endif
+                    {
+                        LEAVES_BEGIN(tpl);
+                        GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                    }
                 }
+#ifdef __vita__
+                if (vitaLeafCopies) {
+                    Mtx between;
+                    vitaAddLeaf(dusk::interp::lookup_replacement(flower->m_modelMtx, between) ? between : flower->m_modelMtx, hana01_amb_color(idx, tevstr));
+                    continue;
+                }
+#endif
                 split_batch(emitted, LEAF_CORNERS(tpl));
 
                 Mtx interpMtx;
@@ -1087,6 +1121,16 @@ void dFlower_packet_c::draw() {
                 transform_positions(tpl, mp_pos, mtx, xfPos);
                 flower_emit(tpl, xfPos, hana01_amb_color(idx, tevstr));
             }
+#ifdef __vita__
+            if (open && vitaLeafCopies) {
+                GXLoadPosMtxImm(j3dSys.getViewMtx(), GX_PNMTX0);
+                if (vitaDrawLeaves(tpl)) {
+                    flower_emit(tpl, mp_pos, {255, 255, 255, 255});
+                }
+                GXLoadPosMtxImm(identity, GX_PNMTX0);
+                open = false;
+            }
+#endif
             if (open) {
                 GXEnd();
                 LEAVES_END();
@@ -1442,7 +1486,74 @@ static f32 flowerCheckGroundY(cXyz& param_0) {
     }
 }
 
+#ifdef __vita__
+// Vita (from DuskOnVita, patch 85): --vita-fast-leaves-update, as in d_grass.inc.
+static TwvLeavesCheck<dFlower_data_c, 1000, dFlower_anm_c, 72> sTwvFlowerCheck;
+
+// update() without its last call. unseen: the flowers' matrices are not built.
+static void twv_flower_update(dFlower_packet_c* packet, bool unseen) {
+    TwvSway<dFlower_anm_c, 72> sway(packet->getAnm());
+    dFlower_data_c* const leaves = packet->getData();
+    dFlower_data_c* last = NULL; // the last flower in view
+    int settled = 0;
+    cXyz center;
+
+    for (int i = 0; i < 1000; i++) {
+        dFlower_data_c* const data_p = &leaves[i];
+        if (!cLib_checkBit<u8>(data_p->m_state, 2)) {
+            continue;
+        }
+        cLib_calcTimer<u8>(&data_p->field_0x03);
+
+        if (cLib_checkBit<u8>(data_p->m_state, 0x20) && settled < 8) {
+            data_p->m_pos.y = flowerCheckGroundY(data_p->m_pos);
+            cLib_offBit<u8>(data_p->m_state, 0x20);
+            settled++;
+        }
+
+        center.set(data_p->m_pos.x, 260.0f + data_p->m_pos.y, data_p->m_pos.z);
+
+        if (mDoLib_clipper::clip(j3dSys.getViewMtx(), center, 260.0f)) {
+            cLib_onBit<u8>(data_p->m_state, 4);
+            data_p->deleteAnm();
+            continue;
+        }
+        cLib_offBit<u8>(data_p->m_state, 4);
+        last = data_p;
+        if (!unseen) {
+            cMtx_copy(sway.get(data_p->field_0x01, data_p->m_pos), data_p->m_modelMtx);
+        }
+    }
+
+    if (last == NULL) {
+        sway.build(71);
+        return;
+    }
+    // The original also puts each flower's matrix on the stack and scales it there, unused.
+    f32 temp_f31 = 0.69999999f + (0.3f * ((((s16)last->m_pos.x * 3535) & 0xFFF) / 4096.0f));
+    mDoMtx_stack_c::copy(sway.get(last->field_0x01, last->m_pos));
+    mDoMtx_stack_c::scaleM(temp_f31, temp_f31, temp_f31);
+}
+#endif
+
 void dFlower_packet_c::update() {
+#ifdef __vita__
+    const int twvMode = twv_leaves_update_mode();
+    const bool twvUnseen = twvMode != 0 && twv_leaves_unseen();
+    if (twvMode == 1) {
+        twv_flower_update(this, twvUnseen);
+        twv_vita_fast_actor_count(TwvFastLeavesUpdate, twvUnseen ? 2 : 1, -1);
+        dComIfGd_getListPacket()->entryImm(this, 0);
+        return;
+    }
+    const bool twvCheck = twvMode == 2 && sTwvFlowerCheck.ready();
+    if (twvCheck) {
+        sTwvFlowerCheck.take(sTwvFlowerCheck.before, m_data, m_anm, NULL);
+        twv_flower_update(this, twvUnseen);
+        sTwvFlowerCheck.take(sTwvFlowerCheck.fast, m_data, m_anm, NULL);
+        sTwvFlowerCheck.putBack(m_data, m_anm, NULL);
+    }
+#endif
     dFlower_anm_c* var_r29 = getAnm();
 
     for (int i = 0; i < 72; i++) {
@@ -1500,6 +1611,15 @@ void dFlower_packet_c::update() {
         data_p++;
     }
 
+#ifdef __vita__
+    if (twvCheck) {
+        twv_vita_fast_actor_count(
+            TwvFastLeavesUpdate, 0,
+            sTwvFlowerCheck.differs(m_data, m_anm, NULL, twvUnseen, [](const dFlower_data_c& leaf) {
+                return (leaf.m_state & 2) != 0 && (leaf.m_state & 4) == 0;
+            }));
+    }
+#endif
     dComIfGd_getListPacket()->entryImm(this, 0);
 }
 

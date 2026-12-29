@@ -51,8 +51,32 @@ index e512913..16e15dd 100644
  }
  
  /* ---- Diagnostics ---- */
+diff --git a/source/framebuffers.c b/source/framebuffers.c
+index 4f80028..325e466 100644
+--- a/source/framebuffers.c
++++ b/source/framebuffers.c
+@@ -1139,6 +1139,19 @@ void vglTexImageDepthBuffer(GLenum target) {
+ 	}
+ }
+ 
++void vglSetNextStoreLoadMode(GLuint id, GLboolean store, GLboolean load) {
++	THREAD_SAFE()
++	
++	framebuffer *fb = (framebuffer *)id;
++	if (fb) {
++		vglDepthStencilSurfaceSetForceStoreLoadMode(&fb->depthbuffer, store, load);
++		fb->depthbuffer_state &= ~(DEPTHBUFFER_WANTS_STORE | DEPTHBUFFER_WANTS_LOAD);
++		fb->depthbuffer_state |= (store ? DEPTHBUFFER_WANTS_STORE : 0) | (load ? DEPTHBUFFER_WANTS_LOAD : 0);
++	} else {
++		vglDepthStencilSurfaceSetForceStoreLoadMode(&gxm_depth_stencil_surface, store, load);
++	}
++}
++
+ void vglSetFramebufferStoreLoadMode(GLuint id, GLboolean store, GLboolean load) {
+ 	THREAD_SAFE()
+ 	
 diff --git a/source/gxm.c b/source/gxm.c
-index 24dd21f..aa60aa6 100644
+index 24dd21f..68fa27b 100644
 --- a/source/gxm.c
 +++ b/source/gxm.c
 @@ -213,7 +213,7 @@ render_target *get_free_render_target(int w, int h, SceGxmMultisampleMode sample
@@ -152,10 +176,14 @@ index 24dd21f..aa60aa6 100644
  #endif	
  #ifdef LOG_ERRORS
  			if (r) {
-@@ -755,12 +789,16 @@ void scene_reset(void) {
+@@ -755,12 +789,20 @@ void scene_reset(void) {
  	}
  }
  
++void vglSplitScene(void) {
++	needs_scene_reset = GL_TRUE;
++}
++
 +void vglTraceSplit(void) {
 +	needs_scene_reset = GL_TRUE;
 +}
@@ -170,7 +198,7 @@ index 24dd21f..aa60aa6 100644
  }
  
  void wait_for_transfers(void) {
-@@ -778,7 +816,7 @@ void finish_rendering_to(texture *tex) {
+@@ -778,7 +820,7 @@ void finish_rendering_to(texture *tex) {
  		needs_end_scene = GL_FALSE;
  		needs_scene_reset = GL_TRUE;
  	}
@@ -179,7 +207,7 @@ index 24dd21f..aa60aa6 100644
  	tex->target_frame = OBJ_NOT_USED;
  }
  
-@@ -1026,7 +1064,7 @@ void vglSwapBuffers(GLboolean has_commondialog) {
+@@ -1026,7 +1068,7 @@ void vglSwapBuffers(GLboolean has_commondialog) {
  	
  	// Perform resolution change if there's one pending
  	if (NEW_DISPLAY_WIDTH) {
@@ -188,7 +216,7 @@ index 24dd21f..aa60aa6 100644
  		if (!system_app_mode) {
  			sceGxmDisplayQueueFinish(); // Finished frames may still wait to be shown
  		}
-@@ -1066,7 +1104,7 @@ void glFinish(void) {
+@@ -1066,7 +1108,7 @@ void glFinish(void) {
  		needs_scene_reset = GL_TRUE;
  	}
  	scene_not_flushed = GL_FALSE;
@@ -197,6 +225,97 @@ index 24dd21f..aa60aa6 100644
  
  #ifdef HAVE_GC_ON_FINISH
  	drain_garbage_collector();
+diff --git a/source/shader_draw.c b/source/shader_draw.c
+index 2fe7943..978f148 100644
+--- a/source/shader_draw.c
++++ b/source/shader_draw.c
+@@ -1342,31 +1342,47 @@ void _vglDrawObjects_CustomShadersIMPL() {
+ }
+ #endif
+ 
+-GLboolean vglProgramVertexLayout(GLuint prog, const vglVertexField *fields, int count, GLsizei stride) {
+-	program *p = &vgl_progs[prog - 1];
+-	SceGxmVertexAttribute attributes[VERTEX_ATTRIBS_NUM];
+-	SceGxmVertexStream stream = {(unsigned short)stride, SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
+-	int n = 0;
++static int layout_attributes(program *p, SceGxmVertexAttribute *attributes, int n, int stream, const vglVertexField *fields, int count) {
+ 	for (int i = 0; i < count; i++) {
+ 		const SceGxmProgramParameter *param = backend_program_find_parameter_by_name(p->vshader->prog, fields[i].name);
+ 		if (!param) {
+ 			continue; // The compiler has removed it
+ 		}
+ 		if (n == VERTEX_ATTRIBS_NUM) {
+-			return GL_FALSE;
++			return -1;
+ 		}
+-		attributes[n].streamIndex = 0;
++		attributes[n].streamIndex = stream;
+ 		attributes[n].offset = fields[i].offset;
+ 		attributes[n].format = fields[i].format;
+ 		attributes[n].componentCount = fields[i].components;
+ 		attributes[n].regIndex = backend_param_resource_index(param);
+ 		n++;
+ 	}
++	return n;
++}
++
++GLboolean vglProgramVertexLayoutInstanced(GLuint prog, const vglVertexField *fields, int count, GLsizei stride, const vglVertexField *instance_fields, int instance_count, GLsizei instance_stride) {
++	program *p = &vgl_progs[prog - 1];
++	SceGxmVertexAttribute attributes[VERTEX_ATTRIBS_NUM];
++	SceGxmVertexStream streams[2] = {
++		{(unsigned short)stride, SCE_GXM_INDEX_SOURCE_INDEX_16BIT},
++		{(unsigned short)instance_stride, SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT}};
++	int n = layout_attributes(p, attributes, 0, 0, fields, count);
++	if (n >= 0 && instance_count) {
++		n = layout_attributes(p, attributes, n, 1, instance_fields, instance_count);
++	}
++	if (n < 0) {
++		return GL_FALSE;
++	}
+ 	p->vprog = NULL;
+-	patch_vertex_program(p->vshader->id, attributes, n, &stream, 1, &p->vprog);
++	patch_vertex_program(p->vshader->id, attributes, n, streams, instance_count ? 2 : 1, &p->vprog);
+ 	return p->vprog != NULL;
+ }
+ 
++GLboolean vglProgramVertexLayout(GLuint prog, const vglVertexField *fields, int count, GLsizei stride) {
++	return vglProgramVertexLayoutInstanced(prog, fields, count, stride, NULL, 0, 0);
++}
++
+ static float direct_viewport[6];
+ 
+ void vglDirectViewport(float x_center, float x_half, float y_center, float y_half, float z_center, float z_half) {
+@@ -1380,10 +1396,11 @@ void vglDirectViewport(float x_center, float x_half, float y_center, float y_hal
+ 	direct_viewport[5] = z_half;
+ }
+ 
+-void vglDrawProgramDirect(GLuint prog, const void *vertices, const uint16_t *indices, GLsizei count, const void *vert_uniforms, GLsizei vert_size, const void *frag_uniforms, GLsizei frag_size) {
++void vglDrawProgramDirectInstanced(GLuint prog, const void *vertices, const uint16_t *indices, GLsizei count, const void *instances, GLsizei instance_count, const void *vert_uniforms, GLsizei vert_size, const void *frag_uniforms, GLsizei frag_size) {
+ 	THREAD_SAFE()
+ 
+-	if (count < 3 || no_polygons_mode) {
++	count -= count % 3;
++	if (count == 0 || instance_count == 0 || no_polygons_mode) {
+ 		return;
+ 	}
+ 	scene_reset();
+@@ -1418,6 +1435,15 @@ void vglDrawProgramDirect(GLuint prog, const void *vertices, const uint16_t *ind
+ 
+ 	backend_set_viewport(direct_viewport[0], direct_viewport[1], direct_viewport[2], direct_viewport[3], direct_viewport[4], direct_viewport[5]);
+ 	backend_set_vertex_stream(0, vertices);
+-	backend_draw(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, count - count % 3);
++	if (instances) {
++		backend_set_vertex_stream(1, instances);
++		backend_draw_instanced(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, count * instance_count, count);
++	} else {
++		backend_draw(SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, count);
++	}
+ 	backend_set_viewport(x_port, x_scale, y_port, y_scale, z_port, z_scale); // The one of glViewport
+ }
++
++void vglDrawProgramDirect(GLuint prog, const void *vertices, const uint16_t *indices, GLsizei count, const void *vert_uniforms, GLsizei vert_size, const void *frag_uniforms, GLsizei frag_size) {
++	vglDrawProgramDirectInstanced(prog, vertices, indices, count, NULL, 1, vert_uniforms, vert_size, frag_uniforms, frag_size);
++}
 diff --git a/source/utils/debug_utils.h b/source/utils/debug_utils.h
 index d289d2c..bba440a 100644
 --- a/source/utils/debug_utils.h
@@ -211,3 +330,27 @@ index d289d2c..bba440a 100644
  #else
  #define vgl_log(...)
  #endif
+diff --git a/source/vitaGL.h b/source/vitaGL.h
+index 976212a..abe6d3f 100644
+--- a/source/vitaGL.h
++++ b/source/vitaGL.h
+@@ -1262,6 +1262,10 @@ GLboolean vglProgramVertexLayout(GLuint prog, const vglVertexField *fields, int
+ // so on come from the state of OpenGL.
+ void vglDrawProgramDirect(GLuint prog, const void *vertices, const uint16_t *indices, GLsizei count, const void *vert_uniforms, GLsizei vert_size, const void *frag_uniforms, GLsizei frag_size);
+ 
++// The same with a second stream that holds one element per copy: the triangles are drawn instance_count times
++GLboolean vglProgramVertexLayoutInstanced(GLuint prog, const vglVertexField *fields, int count, GLsizei stride, const vglVertexField *instance_fields, int instance_count, GLsizei instance_stride);
++void vglDrawProgramDirectInstanced(GLuint prog, const void *vertices, const uint16_t *indices, GLsizei count, const void *instances, GLsizei instance_count, const void *vert_uniforms, GLsizei vert_size, const void *frag_uniforms, GLsizei frag_size);
++
+ // Viewport of vglDrawProgramDirect in pixels, y from the top (a negative y_half is upright), depth 0 to 1
+ void vglDirectViewport(float x_center, float x_half, float y_center, float y_half, float z_center, float z_half);
+ 
+@@ -1374,6 +1378,8 @@ void vglSetFragmentBufferSize(uint32_t size);
+ 
+ // Sets force load/store modes for the underlying depthstencil surfaces for a given framebuffer. Default values: GL_FALSE, GL_FALSE.
+ void vglSetFramebufferStoreLoadMode(GLuint id, GLboolean store, GLboolean load);
++void vglSetNextStoreLoadMode(GLuint id, GLboolean store, GLboolean load); // Same, but only from the next scene on: an open one goes on
++void vglSplitScene(void); // The next draw begins a new scene
+ 
+ // Setup the parameter buffer size of sceGxm. Must be called before vglInit*. Default value: SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE.
+ void vglSetParamBufferSize(uint32_t size);

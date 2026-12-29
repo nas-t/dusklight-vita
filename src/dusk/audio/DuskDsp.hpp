@@ -52,6 +52,9 @@ namespace dusk::audio {
         // buffer for decoding before resampling, size is chosen based on how many input samples we would need to fetch for the highest possible pitch
         // to fill one subframe of output samples after resampling
         static constexpr int DECODE_BUF_SIZE = 2048;
+#ifdef __vita__
+        s16 twvBefore[2]; // [1] is resamplePrev while the fast mixer reads the samples, see DuskDsp.cpp
+#endif
         s16 decodeBuf[DECODE_BUF_SIZE];
         int decodeBufCount;
 

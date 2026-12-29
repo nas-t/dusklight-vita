@@ -431,6 +431,19 @@ public:
     void updateDL();
     void entryDL();
     void modelCalc();
+#ifdef __vita__
+    void modelCalcHead(u16 head, bool again = false); // m_Do_ext.cpp (patch 0097 of DuskOnVita)
+    void finishCalc() {
+        if (mTwvLeft != 0) {
+            twvFinishCalc();
+        }
+    }
+    void twvFinishCalc();
+    void changeAnm(J3DAnmTransform* anm) {
+        finishCalc();
+        mDoExt_morf_c::changeAnm(anm);
+    }
+#endif
     void getTransform(u16, J3DTransformInfo*);
     void stopZelAnime();
 
@@ -441,8 +454,17 @@ public:
     void offMorfNone() { mMorfNone = false; }
     void onMorfNone() { mMorfNone = true; }
     inline void setTranslateScale(cXyz& i_scale) { mTranslateScale = i_scale; }
-    J3DTransformInfo* getOldTransInfo() { return mpTransformInfo; }
+    J3DTransformInfo* getOldTransInfo() {
+#ifdef __vita__
+        finishCalc();
+#endif
+        return mpTransformInfo;
+    }
+#ifdef __vita__
+    Quaternion* getOldQuaternion(); // m_Do_ext.cpp: makes first the ones calc() left (from DuskOnVita, patch 95)
+#else
     Quaternion* getOldQuaternion() { return mpQuat; }
+#endif
     void offTranslate() { mTranslate = true; }
     void setTranslateScale(const cXyz& scale) { mTranslateScale = scale; }
 
@@ -454,6 +476,9 @@ private:
     /* 0x50 */ void* mpBas;
     /* 0x54 */ bool mTranslate;
     /* 0x55 */ bool mMorfNone;
+#ifdef __vita__
+    /* 0x56 */ u8 mTwvLeft; // in a byte the class left free: joints wait for finishCalc()
+#endif
 };
 
 class mDoExt_McaMorf2 : public mDoExt_morf_c {
@@ -563,6 +588,11 @@ public:
 #if TARGET_PC
 protected:
     u8 mInterpKind;
+#ifdef __vita__
+    // Vita (from DuskOnVita, patch 94, --vita-fast-hidden-lines): the number of the copy of the points that a
+    // tick nobody sees left instead of the ribbons (0: none). Where there was a gap: the size is the same.
+    u16 mTwvKept;
+#endif
     f32 mInterpWidth;
     u16 mInterpTaper;
 #endif
@@ -596,6 +626,11 @@ public:
     f32* getSize(int param_0) { return field_0x18[param_0].field_0x4; }
 
 private:
+#ifdef __vita__
+    void twvUpdate();
+    void twvDropLines(bool needed);
+    bool twvLeaveLines();
+#endif
     /* 0x08 */ GXColor field_0x8;
     /* 0x0C */ dKy_tevstr_c* field_0xc;
     /* 0x10 */ u16 field_0x10;
@@ -623,6 +658,11 @@ public:
     f32* getSize(int i_idx) { return mpLines[i_idx].field_0x4; }
 
 private:
+#ifdef __vita__
+    void twvUpdate();
+    void twvDropLines(bool needed);
+    bool twvLeaveLines();
+#endif
     /* 0x08 */ TGXTexObj mTextureObject;
     /* 0x28 */ GXColor mColor;
     /* 0x2C */ dKy_tevstr_c* mpTevStr;

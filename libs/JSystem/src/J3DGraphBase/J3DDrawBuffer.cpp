@@ -13,6 +13,12 @@
 #include <tracy/Tracy.hpp>
 #endif
 
+#ifdef __vita__
+namespace vita {
+void (*skyWaits)() = NULL;  // Draws the sky. It has to be there before anything that does not hide it
+}
+#endif
+
 void J3DDrawBuffer::calcZRatio() {
     mZRatio = (mZFar - mZNear) / (f32)mEntryTableSize;
 }
@@ -234,6 +240,11 @@ void J3DDrawBuffer::drawHead() const {
 
     for (u32 i = 0; i < size; i++) {
         for (J3DPacket* packet = buf[i]; packet != NULL; packet = packet->getNextPacket()) {
+#ifdef __vita__
+            if (vita::skyWaits != NULL && !packet->isSolid()) {
+                vita::skyWaits();
+            }
+#endif
             packet->draw();
         }
     }

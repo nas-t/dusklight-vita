@@ -557,6 +557,9 @@ public:
     }
 
     void calcTransform(f32, u16, J3DTransformInfo*) const;
+#ifdef __vita__
+    void twvCalcTransform(f32, u16, J3DTransformInfo*) const; // from DuskOnVita, patch 87: the original
+#endif
 
     virtual ~J3DAnmTransformKey() {}
     virtual s32 getKind() const { return 8; }

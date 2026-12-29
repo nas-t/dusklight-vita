@@ -1,6 +1,7 @@
 // Draws what the command stream of GX asks for: vertices, state of OpenGL, uniforms, frame buffers and their copies.
 #include "platform.hpp"
 #include "render.hpp"
+#include "helpers/batch.hpp"
 
 #include "gfx/depth_peek.hpp"
 #include "gfx/recording.hpp"
@@ -11,6 +12,8 @@
 #include "gx/gx_fmt.hpp"
 #include "gx/pipeline.hpp"
 #include "gx/texture.hpp"
+#include <chrono>
+#include <psp2/io/fcntl.h>
 #include <fmt/format.h>
 
 #include <arm_neon.h>
@@ -39,6 +42,7 @@ namespace gfx = aurora::gfx;
 
 FrameStats frameStats;
 
+int traceDraws = 0, traceLimit = 10, traceFrom = 10, traceTo = 340, traceStep = 10;  // With trace=3 a picture has only the first draws, one time more than the other
 namespace {
 constexpr Module Log{"vita::draw"};
 
@@ -617,6 +621,8 @@ struct Target {
 Target efb;
 bool efbIsDisplay = false;
 Target* target = &efb;
+int noDepths = 0;           // 1: from the next scene on the picture probably needs its depths no more, 2: that scene has begun
+uint32_t depthsWanted = 0;  // When that was wrong
 bool clearWaits = false;  // The picture gets cleared when something is drawn, since that may first happen elsewhere
 std::vector<Target> offscreens;
 Target peeks[3];
@@ -634,6 +640,7 @@ gfx::ClipRect scissor{0, 0, 640, 448};
 struct Draw {  // The state of the last draw
     PipelineConfig config{};
     const Program* program = nullptr;
+    GLuint id = 0;  // Of the program, or of its variant for the constants
     GXVtxFmt fmt = GX_MAX_VTXFMT;
     uint8_t lineMode = 0;
     uint64_t bindGeneration = 0;
@@ -641,6 +648,7 @@ struct Draw {  // The state of the last draw
     uint32_t attributeHash[2] = {};
     VertexFormat format;
     bool replaceAlpha = false;
+    bool copies = false;
 } current;
 
 alignas(16) float vertexUniforms[256][4];
@@ -709,6 +717,21 @@ bool blendUsesAlpha(const PipelineConfig& c) {
     return c.blendMode == GX_BM_BLEND && (uses(c.blendFacSrc) || uses(c.blendFacDst));
 }
 
+// The GPU keeps the depths of a scene in its own memory. To load and to store those of the whole picture costs time that a
+// scene without any depth test can do without.
+bool depthNotLoaded = false;  // The open scene of the picture has no depths
+
+void needDepths() {
+    if (depthNotLoaded && target == &efb) {
+        depthNotLoaded = false;
+        noDepths = 0;
+        depthsWanted = frame;
+        vglSetNextStoreLoadMode(efb.framebuffer, GL_TRUE, GL_TRUE);
+        vglSplitScene();
+        frameStats.copies++;
+    }
+}
+
 bool isOpaque(const PipelineConfig& c) {
     return c.blendMode == GX_BM_NONE || (c.blendMode == GX_BM_BLEND && c.blendFacSrc == GX_BL_ONE && c.blendFacDst == GX_BL_ZERO);
 }
@@ -746,6 +769,9 @@ void applyState(const PipelineConfig& c) {
         }
     }
     const uint32_t depth = sky ? 1 | GX_LEQUAL << 1 : c.depthCompare ? 1 | c.depthFunc << 1 | c.depthUpdate << 8 : 0;
+    if (depth && (depth >> 8 || (depth >> 1 & 7) != GX_ALWAYS)) {
+        needDepths();
+    }
     if (applied.depth != depth) {
         applied.depth = depth;
         if (sky) {
@@ -853,7 +879,7 @@ void fillUniforms(const Program& program) {
             break;
         case Uni::Fog: {
             const float range = viewport.zfar - viewport.znear;
-            put(out[0], s.fog.a, (s.fog.type & 8) ? viewport.zfar : s.fog.b - viewport.zfar, range, 0.f);
+            put(out[0], s.fog.a, (s.fog.type & 8) ? viewport.zfar : s.fog.b - viewport.zfar, range, s.fog.c);
             break;
         }
         case Uni::LightPos:
@@ -897,7 +923,7 @@ void fillUniforms(const Program& program) {
             memcpy(out, &s.kcolors[item.index], 16);
             break;
         case Uni::FogColor:
-            put(out, s.fog.color[0], s.fog.color[1], s.fog.color[2], s.fog.c);
+            put(out, s.fog.color[0], s.fog.color[1], s.fog.color[2], 0.f);
             break;
         case Uni::TexScale:
             put(out, s.texCoordScales[item.index].scaleS + 1.f, s.texCoordScales[item.index].scaleT + 1.f, 0.f, 0.f);
@@ -923,17 +949,35 @@ void fillUniforms(const Program& program) {
     }
 }
 
-void drawNow(const void* vertices, const uint16_t* indices, uint32_t count) {
+void noteUniforms(uint32_t count) {
+    static uint32_t noted = 0;
+    const SceUID file = sceIoOpen(DATA_DIR "/uniforms.txt", SCE_O_WRONLY | SCE_O_CREAT | (noted == frame ? SCE_O_APPEND : SCE_O_TRUNC), 0777);
+    noted = frame;
+    std::string text = fmt::format("program {} {}x{} indices {} blend {:x} depth {:x}\n", current.program->number, target->width, target->height, count,
+                                   applied.blend, applied.depth);
+    for (const auto& item : current.program->fragment) {
+        const float* v = &fragmentUniforms[0][0] + item.reg * 4;
+        text += fmt::format("  f{} kind {} {}: {} {} {} {}\n", item.reg, int(item.kind) - int(Uni::TevReg), item.index, v[0], v[1], v[2], v[3]);
+    }
+    sceIoWrite(file, text.data(), text.size());
+    sceIoClose(file);
+}
+
+void drawNow(const void* vertices, const uint16_t* indices, uint32_t count, const void* copies = nullptr, uint32_t copyCount = 1) {
     frameStats.draws++;
     applyViewport();
     if (options.trace) {
-        if (options.trace > 1) vglTraceSplit();
+        if (options.trace == 2) vglTraceSplit();
+        if (options.trace == 3) {
+            if (frame % 300 == 0) noteUniforms(count);
+            if (target == &efb && ++traceDraws > traceLimit) return;
+        }
         scene_reset();
-        vgl_scene_tag = current.program->number << 20 | count;
+        vgl_scene_tag = (current.id == current.program->id ? 0 : 1 << 19) | current.program->number << 20 | count;
         vgl_scene_state = applied.mask << 28 | (applied.blend & 0xfffff) | (applied.depth & 1) << 24 | (applied.depth >> 8 & 1) << 25;
     }
-    vglDrawProgramDirect(current.program->id, vertices, indices, count, vertexUniforms, vertexUniformSize * 16, fragmentUniforms,
-                         fragmentUniformSize * 16);
+    vglDrawProgramDirectInstanced(current.id, vertices, indices, count, copies, copyCount, vertexUniforms,
+                                  vertexUniformSize * 16, fragmentUniforms, fragmentUniformSize * 16);
 }
 
 void copyLater(bool now);
@@ -944,11 +988,11 @@ struct {
 } waitingCopy;
 
 // Brings OpenGL into the state of GX. Returns false if nothing can be drawn.
-bool prepare(GXPrimitive prim, GXVtxFmt fmt) {
+bool prepare(GXPrimitive prim, GXVtxFmt fmt, bool copies = false) {
     auto& state = g_gxState;
     const uint8_t lineMode = prim == GX_LINES ? 1 : prim == GX_LINESTRIP ? 2 : prim == GX_POINTS ? 3 : 0;
     const bool samePipeline = current.program && !(state.dirty & (DirtyPipeline | DirtyImmediates)) && current.fmt == fmt &&
-                              current.lineMode == lineMode;
+                              current.lineMode == lineMode && current.copies == copies;
     if (samePipeline && state.dirty == 0 && current.bindGeneration == texture::current_bind_generation()) {
         return current.program->usable;
     }
@@ -958,6 +1002,7 @@ bool prepare(GXPrimitive prim, GXVtxFmt fmt) {
         populate_pipeline_config(current.config, prim, fmt, sameVertices);
         current.fmt = fmt;
         current.lineMode = lineMode;
+        current.copies = copies;
         if (!sameVertices) {
             readFormat(current.format, fmt);
             current.vertexGeneration = state.vertexGeneration;
@@ -971,7 +1016,7 @@ bool prepare(GXPrimitive prim, GXVtxFmt fmt) {
             c.dstAlpha = static_cast<uint32_t>(state.clearColor[3] * 255.f + 0.5f);
         }
         current.replaceAlpha = c.dstAlpha != UINT32_MAX && !blendUsesAlpha(c);
-        unsigned sameLights = 0;
+        unsigned sameLights = copies ? 4 : 0;
         for (int i = 0; i < 2; i++) {
             if (state.colorChannelState[i].lightMask == state.colorChannelState[i + 2].lightMask) sameLights |= 1 << i;
         }
@@ -1000,6 +1045,13 @@ bool prepare(GXPrimitive prim, GXVtxFmt fmt) {
     }
     applyState(current.config);
     fillUniforms(*current.program);
+    current.id = current.program->id;
+    if (fastMode && !current.program->constants.empty()) {
+        if (const uint64_t known = knownConstants(*current.program, fragmentUniforms)) {
+            current.id = findVariant(*current.program, known).id;
+            useProgram(current.id);
+        }
+    }
     state.dirty = 0;
     return true;
 }
@@ -1035,6 +1087,11 @@ void drawLines(GXPrimitive prim, uint32_t count, const uint8_t* vertices) {
 // --- Frame buffers -------------------------------------------------------------------------------------------------
 
 void bindTarget() {
+    if (target == &efb && noDepths == 1 && !clearWaits) {
+        noDepths = 2;
+        depthNotLoaded = true;
+        vglSetNextStoreLoadMode(efb.framebuffer, GL_FALSE, GL_FALSE);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
     applied.scissor[2] = -2;
 }
@@ -1059,9 +1116,11 @@ void clearNow() {
     }
     if (clearWaits && target == &efb) {
         clearWaits = false;
+        vglSetNextStoreLoadMode(efb.framebuffer, GL_TRUE, GL_FALSE);
         bindTarget();
         glDisable(GL_SCISSOR_TEST);
         clearTarget(true, true, true, g_gxState.clearColor, 1.f);
+        vglSetNextStoreLoadMode(efb.framebuffer, GL_TRUE, GL_TRUE);  // The next scene goes on with this one
         g_gxState.dirty |= DirtyPipeline;
     }
 }
@@ -1212,6 +1271,9 @@ void blit(int kind, uint32_t width, uint32_t height, float left, float top, floa
 void clearTarget(bool color, bool alpha, bool depth, const Vec4<float>& value, float depthValue) {
     if (!color && !alpha && !depth) {
         return;
+    }
+    if (depth) {
+        needDepths();
     }
     glColorMask(color, color, color, alpha);
     applied.mask = ~0u;
@@ -1382,6 +1444,33 @@ void drawOcclusion(bool only, float strength, float nearZ, float farZ, float sca
     frameStats.copies += 2;
 }
 
+void noMoreDepths() {
+    if (frame - depthsWanted > 60 || !depthsWanted) {  // Not if the last pictures had something like the item that turns
+        noDepths = 1;
+    }
+}
+
+void mapPicture(bool keep) {
+    static std::vector<Target> kept;  // One for each size
+    flushDraws();
+    if (target == &efb) {
+        return;
+    }
+    Target* picture = nullptr;
+    for (auto& t : kept) {
+        if (t.width == target->width && t.height == target->height) picture = &t;
+    }
+    if (!picture) {
+        picture = &kept.emplace_back();
+        makeTarget(*picture, target->width, target->height, 0);
+        if (!keep) Log.error("no kept picture of the map");
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, keep ? picture->framebuffer : target->framebuffer);
+    bindRaw(0, keep ? target->color : picture->color, GL_NEAREST);
+    blit(GX_TF_RGBA8, target->width, target->height, 0.f, 0.f, 1.f, 1.f);
+    bindTarget();
+}
+
 void setSky(bool on) {
     flushDraws();
     sky = on;
@@ -1452,6 +1541,25 @@ void drawVertices(GXPrimitive prim, GXVtxFmt fmt, uint32_t vertexCount, const ui
     batch.indexCount += count;
 }
 
+void drawCopies(GXVtxFmt fmt, uint32_t vertexCount, const uint8_t* vertices, const uint8_t* indices, uint32_t indicesCount,
+                const uint8_t* copies, uint32_t copyCount) {
+    DetailTimed time(Part::Draw);
+    clearNow();
+    if (!prepare(GX_TRIANGLES, fmt, true) || scissor.width <= 0 || scissor.height <= 0) {
+        return;
+    }
+    flushDraws();
+    setScissor(scissor.x, scissor.y, scissor.width, scissor.height);
+    frameStats.vertices += vertexCount * copyCount;
+    uint8_t* const ownVertices = chunkAlloc(vertexChunk, vertexCount * current.format.stride);
+    decodeVertices(current.format, vertices, ownVertices, vertexCount);
+    uint8_t* const ownCopies = chunkAlloc(vertexChunk, copyCount * sizeof(LeafCopy));
+    memcpy(ownCopies, copies, copyCount * sizeof(LeafCopy));
+    uint8_t* const ownIndices = chunkAlloc(indexChunk, indicesCount * 2);
+    memcpy(ownIndices, indices, indicesCount * 2);
+    drawNow(ownVertices, reinterpret_cast<uint16_t*>(ownIndices), indicesCount, ownCopies, copyCount);
+}
+
 void initRenderer() {
     initShaders();
     makeTarget(efb, options.width, options.height, 0);
@@ -1471,6 +1579,8 @@ void beginFrame() {
         g_gxState.dirty |= DirtyAll;
     }
     clearWaits = true;
+    noDepths = 0;
+    depthNotLoaded = false;
     aurora::gfx::convertLater();
 }
 
@@ -1576,7 +1686,9 @@ static void copyInto(const TextureHandle& texture, const Target& from, GLuint so
         gl->framebuffer = t.framebuffer;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, gl->framebuffer);
-    bindRaw(0, source, depth ? GL_NEAREST : GL_LINEAR);
+    // The filter is not exact enough between two texels to leave a copy of the same size alone: indices into a palette get off by one
+    const bool sameSize = rect.width == int(texture->size.width) && rect.height == int(texture->size.height);
+    bindRaw(0, source, depth || sameSize ? GL_NEAREST : GL_LINEAR);
     const float w = from.width, h = from.height;
     blit(kind, texture->size.width, texture->size.height, rect.x / w, rect.y / h, (rect.x + rect.width) / w, (rect.y + rect.height) / h);
     bindTarget();

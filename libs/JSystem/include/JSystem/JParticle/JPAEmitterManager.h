@@ -26,6 +26,7 @@ public:
     JPABaseEmitter* createSimpleEmitterID(JGeometry::TVec3<f32> const&, u16, u8, u8,
                                                          JPAEmitterCallBack*, JPAParticleCallBack*);
     void calc(u8);
+    bool isEmpty(u8 group_id) const { return pEmtrUseList[group_id].getNumLinks() == 0; }
     void draw(JPADrawInfo const*, u8);
     void forceDeleteAllEmitter();
     void forceDeleteGroupEmitter(u8);

@@ -93,6 +93,11 @@ void report() {
              unsigned(s.draws / f), unsigned(s.merged / f), unsigned(s.meshes / f), unsigned(s.meshBuilds), unsigned(s.vertices / f),
              unsigned(s.streamed / f), unsigned(s.copies / f), unsigned(s.shaderBuilds));
     log("%s", line);
+    if (fastMode == 2) {
+        char wrong[500];
+        describeFast(wrong, sizeof(wrong));
+        log("shortcuts, wrong/compared:%s", wrong);
+    }
     n = 0;
     static const char* calls[] = {"begin", "end", "vertex uniforms", "fragment uniforms", "draw", "finish"};
     for (int i = 0; i < 6; i++) {
@@ -147,7 +152,22 @@ void endFrameOnGl() {
     }
     endFrame();
     static int frames = 0;
-    if (options.trace && ++frames % (options.trace > 1 ? 40 : 60) == 0) {
+    if (options.trace == 3) {
+        for (unsigned i = 0; i < vgl_scene_count; i++) {
+            const auto& e = vgl_scenes[i];
+            if (e.width != 960) continue;
+            static unsigned sum = 0, pictures = 0;
+            sum += e.us;
+            if (++pictures == 4) {
+                log("first %d: %.2f ms, program %u, %u indices, state %x", traceLimit, sum / 4000.0, e.tag >> 20, e.tag & 0xfffff, e.state);
+                sum = pictures = 0;
+                traceLimit = traceLimit >= traceTo ? traceFrom : traceLimit + traceStep;
+            }
+            break;
+        }
+        traceDraws = 0;
+    }
+    if (options.trace && ++frames % (options.trace == 2 ? 40 : 60) == 0) {
         std::string all;
         unsigned total = 0;
         for (unsigned i = 0; i < vgl_scene_count; i++) {

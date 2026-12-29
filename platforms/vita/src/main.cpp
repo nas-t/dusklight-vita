@@ -11,6 +11,8 @@
 #include "JSystem/JUtility/JUTConsole.h"
 #include "SSystem/SComponent/c_API_graphic.h"
 #include "c/c_dylink.h"
+#include "JSystem/JFramework/JFWSystem.h"
+#include "JSystem/JUtility/JUTResFont.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_item.h"
 #include "d/d_menu_window.h"
@@ -119,6 +121,7 @@ void readArguments(const char* path) {
         else if (name == "effects") vita::options.effects = number;
         else if (name == "bloom") vita::options.bloom = number;
         else if (name == "shadows") vita::options.shadows = number;
+        else if (name == "showfps") vita::options.showFps = number != 0;
         else if (name == "language") vita::options.language = number;
         else if (name == "log") vita::logLevel(number);
         else if (name == "iso") isoPath = value;
@@ -285,6 +288,20 @@ private:
 };
 
 // The game always runs with 30 steps per second. With pictures in between (fps=60) it is shown one step late. When drawing takes longer, there are two steps before the next picture.
+float picturesPerSecond = 0.0f;
+
+void countPicture() {
+    static uint64_t start = 0;
+    static int count = 0;
+    count++;
+    const uint64_t now = vita::micros();
+    if (now - start >= 500000) {
+        picturesPerSecond = start ? count * 1e6f / (now - start) : 0.0f;
+        start = now;
+        count = 0;
+    }
+}
+
 void mainLoop() {
     int fps = -1;
     FrameRate rate;
@@ -339,6 +356,7 @@ void mainLoop() {
             dusk::interp::end_presentation();
         }
         aurora_end_frame();
+        countPicture();
         if (fps == 0) {
             rate.frame(timing->numSimTicks, timing->interpolating);
         }
@@ -392,12 +410,26 @@ int systemLanguage() {
 }  // namespace
 
 namespace vita {
+void drawFps() {
+    if (!options.showFps) {
+        return;
+    }
+    char text[8];
+    snprintf(text, sizeof(text), "%d", int(picturesPerSecond + 0.5f));
+    JUTFont* font = JFWSystem::getSystemFont();
+    font->setGX();
+    font->setCharColor(JUtility::TColor(0, 0, 0, 200));
+    font->drawString_scale(13.0f, 23.0f, 14.0f, 16.0f, text, true);
+    font->setCharColor(JUtility::TColor(255, 255, 255, 255));
+    font->drawString_scale(12.0f, 22.0f, 14.0f, 16.0f, text, true);
+}
+
 int pageLanguage() {
     return options.language >= 0 ? options.language : OSGetLanguage();
 }
 
 Settings settings() {
-    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows};
+    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows, options.showFps};
 }
 
 void change(const Settings& s) {
@@ -405,12 +437,13 @@ void change(const Settings& s) {
     options.fps = s.fps;
     options.bloom = s.bloom;
     options.shadows = s.shadows;
+    options.showFps = s.showFps;
 }
 
 void saveSettings() {
     char text[100];
     const Settings s = settings();
-    const int size = snprintf(text, sizeof(text), "effects=%d\nfps=%d\nbloom=%d\nshadows=%d\n", s.effects, s.fps, s.bloom, s.shadows);
+    const int size = snprintf(text, sizeof(text), "effects=%d\nfps=%d\nbloom=%d\nshadows=%d\nshowfps=%d\n", s.effects, s.fps, s.bloom, s.shadows, s.showFps);
     const SceUID file = sceIoOpen(SETTINGS_FILE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (file < 0 || sceIoWrite(file, text, size) != size) {
         log("cannot write " SETTINGS_FILE);

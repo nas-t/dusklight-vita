@@ -45,6 +45,7 @@ The options of the game have a second page "PS Vita", behind SELECT:
 | Frame Rate | 30 fps (default), 60 fps (always tries), Auto (60 where the Vita is fast enough, only without extra effects) |
 | Bloom | Off, Classic (default, as on the GameCube), Soft (looks better, takes about four times as long) |
 | Shadows | Auto (default: fine together with the extra effects), Normal, Fine |
+| Show fps | Off (default), On: the pictures per second in the upper left corner |
 
 They apply at once and are kept in `ux0:data/dusklight/settings.txt` after the question at the end is answered with yes.
 
@@ -54,7 +55,7 @@ With a European disc the game takes the language of the Vita: English, German, F
 American and the Japanese disc contain only one language. `language=0` to `4` in `args.txt` (in this order) chooses another one.
 
 For tests there is also `ux0:data/dusklight/args.txt`, which comes before the page. It has one setting per line, for example
-`iso=...` with the path of the disc image or `log=1`. `bloom` is 0 to 2, `shadows` 0 (auto) to 2 (fine). `fps=30` never shows more than 30 pictures per second, `fps=60` always tries. `effects=1`
+`iso=...` with the path of the disc image or `log=1`. `bloom` is 0 to 2, `shadows` 0 (auto) to 2 (fine). `showfps` is 0 or 1. `fps=30` never shows more than 30 pictures per second, `fps=60` always tries. `effects=1`
 (default) shows ambient occlusion and finer shadows where the GPU has enough time left, `effects=2` always. `effects=0` never
 does, and `fps=0` then goes up to 60 pictures per second where possible. The log is `ux0:data/dusklight/log.txt`. A shader that is missing in `vsc.bin` is compiled on the Vita, for which
 `libshacccg.suprx` has to be installed. It is not included either.

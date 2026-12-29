@@ -57,6 +57,7 @@
 #include "helpers/gx_helper.h"
 #ifdef __vita__
 #include "helpers/vita_jobs.h"
+#include "helpers/vita_settings.h"
 void vitaDrawSky(bool sky);
 void vitaOcclusion(uint32_t mode, float strength, float nearZ, float farZ, float scaleY);
 #endif
@@ -2881,6 +2882,10 @@ int mDoGph_Painter() {
 
 #if TARGET_PC
     dusk::g_imguiConsole.PostDraw();
+#endif
+#ifdef __vita__
+    ortho.setPort();
+    vita::drawFps();
 #endif
 
     mDoGph_gInf_c::endRender();

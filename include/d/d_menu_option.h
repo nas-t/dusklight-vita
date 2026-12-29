@@ -123,7 +123,7 @@ public:
 #ifdef __vita__
     bool mVitaPage;    // The second page, behind the button Z
     u8 mVitaRow;
-    u8 mVitaValue[4];  // Effects, frame rate, bloom, shadows
+    u8 mVitaValue[5];  // Effects, frame rate, bloom, shadows, display of the frame rate
     vita::Settings mVitaBefore;
 #endif
 

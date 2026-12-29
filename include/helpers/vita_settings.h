@@ -7,10 +7,12 @@ struct Settings {
     int fps;      // 30, 60 or 0: 60 where the Vita is fast enough. That needs the time of the effects.
     int bloom;    // 0 off, 1 as on the GameCube, 2 soft
     int shadows;  // 0 fine with the effects, 1 normal, 2 fine
+    int showFps;  // 1: the pictures per second in the corner
 };
 Settings settings();
 int pageLanguage();  // Of the game, or language= in args.txt
 void change(const Settings& settings);  // From the next picture on
 void saveSettings();
+void drawFps();  // If wanted
 }  // namespace vita
 #endif

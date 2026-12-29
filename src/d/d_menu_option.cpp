@@ -648,7 +648,12 @@ void dMenu_Option_c::drawHaihai() {
     field_0x3f6 = 0;
     field_0x3f6 |= 1;
     field_0x3f6 |= 4;
-    if (selectType < OPTION_SELECT(PROC_CONFIRM_OPEN_MOVE_e) && field_0x3f6 != 0 && field_0x3f3 == 5 && field_0x3ef != OPTION_SELECT(PROC_CONFIRM_OPEN_MOVE_e) &&
+#ifdef __vita__
+    const bool arrows = mVitaPage || selectType < OPTION_SELECT(PROC_CONFIRM_OPEN_MOVE_e);
+#else
+    const bool arrows = selectType < OPTION_SELECT(PROC_CONFIRM_OPEN_MOVE_e);
+#endif
+    if (arrows && field_0x3f6 != 0 && field_0x3f3 == 5 && field_0x3ef != OPTION_SELECT(PROC_CONFIRM_OPEN_MOVE_e) &&
         field_0x3ef != OPTION_SELECT(PROC_CONFIRM_MOVE_MOVE_e) && field_0x3ef != OPTION_SELECT(PROC_CONFIRM_SELECT_MOVE_e) && field_0x3ef != OPTION_SELECT(PROC_CONFIRM_CLOSE_MOVE_e))
     {
         mpMeterHaihai->_execute(0);
@@ -1423,7 +1428,7 @@ void dMenu_Option_c::calibration_close2_move() {
 void dMenu_Option_c::menuVisible() {
     for (int i = 0; i < 6; i++) {
 #ifdef __vita__
-        const int rows = mVitaPage ? 4 : OPTION_SELECT(PROC_SOUND_e);
+        const int rows = mVitaPage ? 5 : OPTION_SELECT(PROC_SOUND_e);
 #else
         const int rows = OPTION_SELECT(DUSK_IF_ELSE(PROC_SOUND_e, PROC_CHANGE_MOVE_e));
 #endif
@@ -2286,6 +2291,9 @@ void dMenu_Option_c::setSoundString() {
 
 void dMenu_Option_c::setCursorPos(u8 i_index) {
 #if TARGET_PC || VERSION != VERSION_GCN_JPN
+#ifdef __vita__
+    if (!mVitaPage)
+#endif
     IF_DUSK_BLOCK(!dusk::version::isRegionJpn())
     if (i_index == 4) {
         i_index = 5;
@@ -3029,23 +3037,24 @@ u8 dMenu_Option_c::yesnoWakuAlpahAnm(u8 i_idx) {
 
 #ifdef __vita__
 static const int VITA_FPS[3] = {30, 60, 0};
+static const int VITA_COUNT[5] = {3, 3, 3, 3, 2};  // Values of each row
 
 struct VitaTexts {
-    const char* label[4];
-    const char* value[4][3];
+    const char* label[5];
+    const char* value[5][3];
 };
 // In the order of OSGetLanguage, in the code page of the game's fonts
 static const VitaTexts VITA_TEXTS[5] = {
-    {{"Extra Effects", "Frame Rate", "Bloom", "Shadows"},
-     {{"Off", "Auto", "On"}, {"30 fps", "60 fps", "Auto"}, {"Off", "Classic", "Soft"}, {"Auto", "Normal", "Fine"}}},
-    {{"Zusatzeffekte", "Bildrate", "Leuchteffekt", "Schatten"},
-     {{"Aus", "Auto", "An"}, {"30 fps", "60 fps", "Auto"}, {"Aus", "Klassisch", "Weich"}, {"Auto", "Normal", "Fein"}}},
-    {{"Effets en plus", "Images/s", "Halo lumineux", "Ombres"},
-     {{"Non", "Auto", "Oui"}, {"30 fps", "60 fps", "Auto"}, {"Non", "Classique", "Doux"}, {"Auto", "Normales", "Fines"}}},
-    {{"Efectos extra", "Im\xE1genes/s", "Resplandor", "Sombras"},
-     {{"No", "Auto", "S\xED"}, {"30 fps", "60 fps", "Auto"}, {"No", "Cl\xE1sico", "Suave"}, {"Auto", "Normales", "Finas"}}},
-    {{"Effetti extra", "Fotogrammi/s", "Bagliore", "Ombre"},
-     {{"No", "Auto", "S\xEC"}, {"30 fps", "60 fps", "Auto"}, {"No", "Classico", "Morbido"}, {"Auto", "Normali", "Fini"}}},
+    {{"Extra Effects", "Frame Rate", "Bloom", "Shadows", "Show fps"},
+     {{"Off", "Auto", "On"}, {"30 fps", "60 fps", "Auto"}, {"Off", "Classic", "Soft"}, {"Auto", "Normal", "Fine"}, {"Off", "On"}}},
+    {{"Zusatzeffekte", "Bildrate", "Leuchteffekt", "Schatten", "Bildrate zeigen"},
+     {{"Aus", "Auto", "An"}, {"30 fps", "60 fps", "Auto"}, {"Aus", "Klassisch", "Weich"}, {"Auto", "Normal", "Fein"}, {"Aus", "An"}}},
+    {{"Effets en plus", "Images/s", "Halo lumineux", "Ombres", "Afficher fps"},
+     {{"Non", "Auto", "Oui"}, {"30 fps", "60 fps", "Auto"}, {"Non", "Classique", "Doux"}, {"Auto", "Normales", "Fines"}, {"Non", "Oui"}}},
+    {{"Efectos extra", "Im\xE1genes/s", "Resplandor", "Sombras", "Mostrar fps"},
+     {{"No", "Auto", "S\xED"}, {"30 fps", "60 fps", "Auto"}, {"No", "Cl\xE1sico", "Suave"}, {"Auto", "Normales", "Finas"}, {"No", "S\xED"}}},
+    {{"Effetti extra", "Fotogrammi/s", "Bagliore", "Ombre", "Mostra fps"},
+     {{"No", "Auto", "S\xEC"}, {"30 fps", "60 fps", "Auto"}, {"No", "Classico", "Morbido"}, {"Auto", "Normali", "Fini"}, {"No", "S\xEC"}}},
 };
 
 static const VitaTexts& vitaTexts() {
@@ -3060,10 +3069,11 @@ static void setText(J2DPane* pane, const char* text) {
 // All in one of the text boxes of the original page. The first two pictures of a text are what is there, the next two
 // what comes from the left, then from the right.
 void dMenu_Option_c::setVitaStrings() {
-    static const u8 offset[6] = {0, 0, 2, 2, 1, 1};
-    for (int row = 0; row < 4; row++) {
+    for (int row = 0; row < 5; row++) {
+        const int count = VITA_COUNT[row];
+        const int offset[3] = {0, count - 1, 1};
         for (int i = 0; i < 6; i++) {
-            setText(mpMenuText[row][i]->getPanePtr(), vitaTexts().value[row][(mVitaValue[row] + offset[i]) % 3]);
+            setText(mpMenuText[row][i]->getPanePtr(), vitaTexts().value[row][(mVitaValue[row] + offset[i / 2]) % count]);
         }
     }
 }
@@ -3081,11 +3091,12 @@ void dMenu_Option_c::showVitaPage(bool i_show) {
         mVitaValue[1] = s.fps == 0 ? 2 : s.fps > 30 ? 1 : 0;
         mVitaValue[2] = cLib_minMaxLimit<int>(s.bloom, 0, 2);
         mVitaValue[3] = cLib_minMaxLimit<int>(s.shadows, 0, 2);
+        mVitaValue[4] = s.showFps != 0;
         mVitaRow = 0;
         setText(field_0x270[0], "PS Vita");
         for (int i = 0; i < 2; i++) {
             mpString->getString(0x547, zText[i], NULL, NULL, NULL, 0);
-            for (int row = 0; row < 4; row++) {
+            for (int row = 0; row < 5; row++) {
                 setText(field_0x21c[row][i], vitaTexts().label[row]);
             }
         }
@@ -3116,20 +3127,21 @@ void dMenu_Option_c::vita_move() {
     const bool right = checkRightTrigger();
     if (up || down) {
         const int row = mVitaRow + (up ? -1 : 1);
-        if (row >= 0 && row < 4) {
+        if (row >= 0 && row < 5) {
             mVitaRow = row;
             setCursorPos(row);
             Z2GetAudioMgr()->seStart(Z2SE_SY_CURSOR_OPTION, NULL, 0, 0, 1.0f, 1.0f, -1.0f, -1.0f, 0);
         }
     } else if (left || right) {
-        mVitaValue[mVitaRow] = (mVitaValue[mVitaRow] + (left ? 2 : 1)) % 3;
+        const int count = VITA_COUNT[mVitaRow];
+        mVitaValue[mVitaRow] = (mVitaValue[mVitaRow] + (left ? count - 1 : 1)) % count;
         // 60 pictures where possible or effects where possible: both need the same time
         if (mVitaRow == 0 && mVitaValue[0] != 0 && mVitaValue[1] == 2) {
             mVitaValue[1] = 0;
         } else if (mVitaRow == 1 && mVitaValue[1] == 2) {
             mVitaValue[0] = 0;
         }
-        vita::change({mVitaValue[0], VITA_FPS[mVitaValue[1]], mVitaValue[2], mVitaValue[3]});
+        vita::change({mVitaValue[0], VITA_FPS[mVitaValue[1]], mVitaValue[2], mVitaValue[3], mVitaValue[4]});
         field_0x3da = left ? -5 : 5;
         field_0x3ef = OPTION_SELECT(PROC_CHANGE_MOVE_e);
         field_0x3f5 = OPTION_SELECT(PROC_ATTEN_e);

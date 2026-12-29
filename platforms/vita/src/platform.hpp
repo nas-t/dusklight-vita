@@ -20,6 +20,7 @@ struct Options {
     int fps = 0;  // 30, 60 (pictures between the steps of the game) or 0: 60 where the Vita is fast enough
     int bloom = 1;  // 0 off, 1 as on the GameCube, 2 soft and four times as slow
     int shadows = 0;  // 0: fine ones belong to the effects, 1: never, 2: always
+    bool showFps = false;  // In the corner of the picture
     int language = -1;  // In the order of OSGetLanguage, -1: the one of the Vita
     int counts = 0;  // Seconds until counts.gcfn gets written, see pgo.cpp
     int record = 0;  // Seconds of sound to write to sound.raw, for tests

@@ -105,8 +105,13 @@ const FrameTiming& advance() {
     s_latestGameSample = gameNow;
 
     auto& out = g_frameTiming;
+#ifdef __vita__  // Without pictures between the steps the main loop asks until a step is due. All of that belongs to the picture
+    const float waited = out.numSimTicks == 0 && !out.interpolating ? out.dt : 0.0f;
+#else
+    constexpr float waited = 0.0f;
+#endif
     out = {
-        .dt = std::chrono::duration<float>(gameFrameGap).count(),
+        .dt = waited + std::chrono::duration<float>(gameFrameGap).count(),
         .presentationEpoch = s_presentationEpoch,
     };
 

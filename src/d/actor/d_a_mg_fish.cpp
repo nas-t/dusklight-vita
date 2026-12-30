@@ -3252,13 +3252,18 @@ static int daMg_Fish_Execute(mg_fish_class* i_this) {
 #endif
 
 #ifdef __vita__
-    // Far away they wait, as the game itself does it at the fishing pond
-    if (i_this->mBobTimer > 30 && i_this->mCaughtType == 0 &&
+    // Far away they wait, as the game itself does it at the fishing pond. Not before they have moved for a
+    // while: a catfish that has never moved has whiskers of any place and width. (mBobTimer starts at random.)
+    u8& steps = i_this->field_0xc24[0];
+    if (steps >= 30 && i_this->mCaughtType == 0 &&
         (i_this->mCurAction == ACTION_MG_FISH_MF_SWIM || i_this->mCurAction == ACTION_MG_FISH_MF_SWIM_S ||
          i_this->mCurAction == ACTION_MG_FISH_MF_STAY || i_this->mCurAction == ACTION_MG_FISH_RI_SWIM) &&
         fopAcM_searchPlayerDistanceXZ(&i_this->actor) > 2500.0f)
     {
         return 1;
+    }
+    if (steps < 30) {
+        steps++;
     }
 #endif
 
@@ -4028,6 +4033,9 @@ static int daMg_Fish_Create(fopAc_ac_c* i_this) {
         }
         a_this->mAcchCir.SetWall(3.0f * a_this->mJointScale, 30.0f * a_this->mJointScale);
         a_this->mBobTimer = cM_rndF(65536.0f);
+#ifdef __vita__
+        a_this->field_0xc24[0] = 0;
+#endif
         a_this->jointYaws2[1] = cM_rndF(65536.0f);
         a_this->mSound.init(&i_this->current.pos, &i_this->current.pos, 3, 1);
         a_this->field_0x660 = 1.0f;

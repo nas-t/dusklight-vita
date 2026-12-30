@@ -102,8 +102,7 @@ const Program& findVariant(const Program& program, uint64_t known);
 const Program& findProgram(const aurora::gx::ShaderConfig& config, uint32_t (&attributeHash)[2], bool replaceAlpha, unsigned sameLights,
                            bool wait);
 bool finishShaders();  // Once in a frame. True if programs have become usable.
-GLuint compileProgram(const char* vertex, const char* fragment, const char* name);
-// A program of a fragment shader in the words of Cg, with uniforms f[size] and samplers t0, t1 .., that sets `result` for `uv`. With depths, depth(uv) reads t0
+// A program of a fragment shader with uniforms f[size] and samplers t0, t1 .., that sets `result` for `uv`. With depths, depth(uv) reads t0
 GLuint screenProgram(const char* functions, const char* body, int size, int samplers, bool depths, const char* name);
 void initShaders();
 

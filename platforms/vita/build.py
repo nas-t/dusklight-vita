@@ -31,6 +31,8 @@ OUT = Path(os.environ.get("DUSK_VITA_BUILD", ROOT.parent / ("build_pgo" if PGO =
 COUNTS = Path(os.environ.get("DUSK_VITA_COUNTS", ROOT.parent / "counts"))
 SDK = Path(os.environ.get("VITASDK", ROOT.parent.parent / "vitaRCT2/toolchain/vitasdk"))
 VITAGL = Path(os.environ.get("DUSK_VITA_VITAGL", ROOT.parent / "vitaGL2"))
+# The compiler for shaders that nobody has seen before
+SHADERC = Path(os.environ.get("DUSK_VITA_SHADERC", ROOT.parent.parent / "OpenCg-Vita/vita-shaderc"))
 AURORA = ROOT / "extern/aurora"
 EXE = ".exe" if os.name == "nt" else ""
 
@@ -74,6 +76,10 @@ def inc():
             DEPS / "sdl3/include", DEPS / "imgui", DEPS / "cxxopts/include", DEPS / "picosha2", DEPS / "miniz", DEPS / "rmlui/Include"]
 
 
+def shaderc_library():
+    return SHADERC / "build-vita/libvita_shaderc.a"
+
+
 def flags_for(group, src):
     cxx = src.suffix != ".c"
     f = BASE + (CXXF if cxx else CF)
@@ -95,6 +101,7 @@ def flags_for(group, src):
     if group == "vita":
         f += ["-DDUSK_PGO"] if PGO == "generate" else []
         f += ["-I" + str(AURORA / "lib"), "-I" + str(VITAGL / "source")]
+        f += ["-I" + str(SHADERC / "vita")]
     return f
 
 

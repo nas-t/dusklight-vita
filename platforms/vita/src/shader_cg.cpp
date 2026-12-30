@@ -1,4 +1,4 @@
-// Turns the state of the GX pipeline (transform, lighting, texture coordinates, TEV) into shaders in Cg.
+// Turns the state of the GX pipeline (transform, lighting, texture coordinates, TEV) into shaders in GLSL.
 // Follows Aurora's gx/shader.cpp, which does the same for WebGPU.
 #include "platform.hpp"
 #include "render.hpp"
@@ -8,11 +8,11 @@
 #include <absl/container/flat_hash_set.h>
 #include <fmt/format.h>
 #include <xxhash.h>
+#include <vsc_vita.h>
 
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
-#include <vitashark.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -59,7 +59,7 @@ uint16_t registerCount(Uni kind) {
     }
 }
 
-// The code is written with the words of Cg
+// The code is written with float4, lerp and the like
 constexpr const char* GlslPrelude =
     "#version 450\n"
     "#define float2 vec2\n#define float3 vec3\n#define float4 vec4\n"
@@ -92,8 +92,8 @@ struct Generator {
     unsigned sameLights;
     uint32_t layout;
     Registers vs, fs;
-    std::string vertex, fragment;          // Cg, for the compiler of the Vita
-    std::string glslVertex, glslFragment;  // The same in GLSL 450, for vita-shaderc on the PC
+    std::string vertex, fragment;          // What main() does
+    std::string glslVertex, glslFragment;  // The whole shaders
 
     // Which constants are used, and for a variant what is known of them
     enum Known { Anything, Zero, One, Unit /* from 0 to 1 */ };
@@ -340,29 +340,6 @@ struct Generator {
         // GX has depths from -w to 0
         vertex += "  oPos = float4(clip.xy, 2.0 * clip.z + clip.w, clip.w);\n";
 
-        std::string params = "float3 aPos";
-        if (layout & LayoutIndex0) params += ", float4 aIdx0";
-        if (layout & LayoutIndex1) params += ", float4 aIdx1";
-        if (layout & LayoutNormal) params += ", float4 aNrm";
-        if (layout & LayoutNbt) params += ", float4 aBin, float4 aTan";
-        for (int i = 0; i < 2; i++) {
-            if (layout & (LayoutColor0 << i)) params += format(", float4 aClr{}", i);
-        }
-        for (int i = 0; i < 8; i++) {
-            if (layout & (LayoutTex0 << i)) params += format(", float2 aTex{}", i);
-        }
-        if (layout & LayoutLine) params += ", float3 aEnd, float2 aCorner";
-        if (layout & LayoutCopies) params += ", float4 aCopy0, float4 aCopy1, float4 aCopy2, float4 aCopyClr";
-        params += ",\n  out float4 oPos : POSITION";
-        for (int i = 0; i < 2; i++) {
-            if (info.sampledColorChannels.test(i)) params += format(", out float4 oClr{0} : COLOR{0}", i);
-        }
-        for (int i = 0; i < 8; i++) {
-            if (info.sampledTexCoords.test(i)) {
-                params += format(", out float{1} oTex{0} : TEXCOORD{0}", i, config.tcgs[i].type == GX_TG_MTX3x4 ? 3 : 2);
-            }
-        }
-        if (config.fogType != GX_FOG_NONE) params += ", out float oFog : TEXCOORD8";
         glslVertex = format("{}layout(push_constant) uniform Uniforms {{ vec4 u[{}]; }};\n", GlslPrelude, vs.size);
         glslVertex += between("out", "o");
         int location = 0;
@@ -383,7 +360,6 @@ struct Generator {
         if (layout & LayoutLine) input("vec3", "aEnd"), input("vec2", "aCorner");
         if (layout & LayoutCopies) input("vec4", "aCopy0"), input("vec4", "aCopy1"), input("vec4", "aCopy2"), input("vec4", "aCopyClr");
         glslVertex += format("out gl_PerVertex {{ vec4 gl_Position; }};\n#define oPos gl_Position\n{}void main() {{\n{}}}\n", functions, vertex);
-        vertex = format("uniform float4 u[{}];\n{}void main({}) {{\n{}}}\n", vs.size, functions, params, vertex);
     }
 
     // GLSL: what goes from the vertex to the fragment stage
@@ -841,22 +817,6 @@ struct Generator {
             fragment += format("  result.a = {}.x;\n", f(Uni::DstAlpha, 0));
         }
 
-        std::string params;
-        const auto param = [&](const std::string& text) { params += (params.empty() ? "" : ", ") + text; };
-        for (int i = 0; i < 2; i++) {
-            if (info.sampledColorChannels.test(i)) param(format("float4 iClr{0} : COLOR{0}", i));
-        }
-        for (int i = 0; i < 8; i++) {
-            if (info.sampledTexCoords.test(i)) {
-                param(format("float{1} iTex{0} : TEXCOORD{0}", i, config.tcgs[i].type == GX_TG_MTX3x4 ? 3 : 2));
-            }
-        }
-        if (config.fogType != GX_FOG_NONE) param("float iFog : TEXCOORD8");
-        std::string head;
-        if (fs.size) head += format("uniform float4 f[{}];\n", fs.size);
-        for (int i = 0; i < 8; i++) {
-            if (info.sampledTextures.test(i)) head += format("uniform sampler2D t{0} : TEXUNIT{0};\n", i);
-        }
         const char* const functions =
             // What stays of a value outside of 0 to 255 in the 8 bits of an input
             "half wrap1(half x) { float y = floor(float(x) * 255.0 + 0.5); return half((y - floor(y / 256.0) * 256.0) / 255.0); }\n"
@@ -870,7 +830,6 @@ struct Generator {
         }
         glslFragment += between("in", "i");
         glslFragment += format("layout(location = 0) out vec4 oColor;\n{}void main() {{\n{}  oColor = result;\n}}\n", functions, fragment);
-        fragment = format("{}{}half4 main({}) : COLOR {{\n{}  return result;\n}}\n", head, functions, params, fragment);
     }
 };
 
@@ -909,17 +868,18 @@ ShaderConfig canonical(const ShaderConfig& source, const ShaderInfo& info) {
 }
 
 // --- Compiling -----------------------------------------------------------------------------------------------------
-// Programs of vita-shaderc come first: tools/vsc.py translates the GLSL shaders on the PC into vsc.bin. What is missing
-// there goes into the file vsc_missing.bin for the next time, and the compiler of the Vita translates the same shader in Cg.
-// The compiler of the Vita needs up to a few hundred milliseconds for a shader. It runs in a thread of its own; what
-// needs a new shader is not drawn until then. All results go into one file, which is read at the start.
+// vita-shaderc translates all shaders: tools/vsc.py does it on the PC and writes vsc.bin. What is missing there is translated
+// by the same compiler on the Vita, which is linked in and searches less for short programs, and goes into the file
+// vsc_missing.bin for the PC.
+// A shader takes up to a second and a half, mostly a quarter, and the very first one two more. This runs in a thread of its
+// own; what needs a new shader is not drawn until then. All results go into one file, which is read at the start.
 
 struct Record {
     uint64_t hash;
     uint32_t size, magic;
 };
 constexpr uint32_t RecordMagic = 0x31534b44 + GeneratorVersion;
-#define SHADER_FILE DATA_DIR "/shaders.bin"
+#define SHADER_FILE DATA_DIR "/vsc_vita.bin"
 
 absl::flat_hash_map<uint64_t, std::vector<uint8_t>> binaries;
 absl::flat_hash_map<uint64_t, GLuint> stages;
@@ -929,6 +889,7 @@ struct Job {
     uint64_t hash;
     std::string source;
     std::vector<uint8_t> binary;
+    bool later = false;  // The picture is right without it
 };
 std::vector<std::unique_ptr<Job>> jobs, finished;  // Guarded by the lock
 absl::flat_hash_set<uint64_t> requested;
@@ -937,6 +898,11 @@ struct Pending {
     uint64_t vertex, fragment;
 };
 std::vector<Pending> pending;
+struct PendingVariant {
+    Program* program;
+    uint64_t known, fragment;
+};
+std::vector<PendingVariant> pendingVariants;
 SceKernelLwMutexWork jobLock __attribute__((aligned(8))), compilerLock __attribute__((aligned(8)));
 SceUID jobSema = -1;
 
@@ -974,36 +940,79 @@ void append(SceUID file, uint64_t hash, const std::vector<uint8_t>& data) {
     sceIoWrite(file, all.data(), all.size());
 }
 
-void compilerMessage(const char* text, shark_log_level level, int line) {
-    if (level == SHARK_LOG_ERROR) {
-        Log.error("line {}: {}", line, text);
+// `half` becomes mediump, and its conversions functions with a mediump result, as in tools/vsc.py
+std::string mediumPrecision(const std::string& source) {
+    static const char functions[] =
+        "#version 450\nprecision highp float;\nprecision highp int;\n"
+        "mediump float toHalf(float x) { return x; }\n"
+        "mediump vec2 toHalf2(vec2 x) { return x; }\n"
+        "mediump vec2 toHalf2(float x) { return vec2(x); }\n"
+        "mediump vec2 toHalf2(float x, float y) { return vec2(x, y); }\n"
+        "mediump vec3 toHalf3(vec3 x) { return x; }\n"
+        "mediump vec3 toHalf3(float x) { return vec3(x); }\n"
+        "mediump vec3 toHalf3(float x, float y, float z) { return vec3(x, y, z); }\n"
+        "mediump vec3 toHalf3(vec2 x, float y) { return vec3(x, y); }\n"
+        "mediump vec4 toHalf4(vec4 x) { return x; }\n"
+        "mediump vec4 toHalf4(float x) { return vec4(x); }\n"
+        "mediump vec4 toHalf4(vec3 x, float y) { return vec4(x, y); }\n"
+        "mediump vec4 toHalf4(float x, float y, float z, float w) { return vec4(x, y, z, w); }\n";
+    std::string out = functions;
+    const auto word = [](char c) { return isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    const auto at = [&](size_t i) { return i < source.size() ? source[i] : '\0'; };
+    for (size_t i = source.find('\n') + 1; i < source.size();) {
+        if (at(i) == '#' && source.compare(i, 12, "#define half") == 0) {
+            i = source.find('\n', i) + 1;
+        } else if (source.compare(i, 17, "uniform sampler2D") == 0) {
+            out += "uniform mediump sampler2D";
+            i += 17;
+        } else if (source.compare(i, 4, "half") == 0 && (i == 0 || !word(at(i - 1)))) {
+            size_t end = i + 4;
+            const char size = isdigit(static_cast<unsigned char>(at(end))) ? at(end++) : 0;
+            if (word(at(end))) {
+                out += source[i++];
+                continue;
+            }
+            size_t next = end;
+            while (isspace(static_cast<unsigned char>(at(next)))) next++;
+            if (at(next) == '(') {
+                out += "toHalf";
+                if (size) out += size;
+            } else {
+                out += size ? "mediump vec" : "mediump float";
+                if (size) out += size;
+            }
+            i = end;
+        } else {
+            out += source[i++];
+        }
     }
+    return out;
 }
 
-// On any thread
+// On any thread. Empty if the compiler refuses the shader
 std::vector<uint8_t> compile(GLenum type, uint64_t hash, const std::string& source) {
     Locked lock(compilerLock);
     const uint64_t start = micros();
+    const bool fragment = type == GL_CG_FRAGMENT_SHADER_EXT;
+    const bool depths = source.find("highp sampler2D") != std::string::npos;
     std::vector<uint8_t> data;
-    uint32_t size = source.size() + 1;  // Of the source, afterwards of the program
-    const auto* program = shark_compile_shader_extended(source.c_str(), &size,
-                                                        type == GL_CG_VERTEX_SHADER_EXT ? SHARK_VERTEX_SHADER : SHARK_FRAGMENT_SHADER,
-                                                        SHARK_OPT_FAST, 1, 0, 1);
-    if (program) {
-        data.resize(5 + size);  // vitaGL has 5 bytes before it: no matrices, no blocks
-        memcpy(data.data() + 5, program, size);
-    }
-    shark_clear_output();
-    if (data.empty()) {
-        Log.error("the compiler refuses a shader:\n{}", source);
+    size_t size = 0;
+    char message[512];
+    void* program = vsc_compile(fragment ? mediumPrecision(source).c_str() : source.c_str(),
+                                (fragment ? VSC_FRAGMENT : 0) | (depths ? VSC_NO_HALF : 0), &size, message, sizeof(message));
+    if (!program) {
+        Log.error("the compiler refuses a shader: {}\n{}", message, source);
         return data;
     }
-    const SceUID file = sceIoOpen(SHADER_FILE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
+    data.resize(5 + size);  // vitaGL has 5 bytes before it: no matrices, no blocks
+    memcpy(data.data() + 5, program, size);
+    free(program);
+    const SceUID file = options.vsc == 2 ? -1 : sceIoOpen(SHADER_FILE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
     if (file >= 0) {
         append(file, hash, data);
         sceIoClose(file);
     }
-    Log.debug("compiled a {} shader in {} ms", type == GL_CG_VERTEX_SHADER_EXT ? "vertex" : "fragment", (micros() - start) / 1000);
+    Log.debug("compiled a {} shader in {} ms, {:016x}", fragment ? "fragment" : "vertex", (micros() - start) / 1000, hash);
     return data;
 }
 
@@ -1013,8 +1022,10 @@ int compilerThread(SceSize, void*) {
         std::unique_ptr<Job> job;
         {
             Locked lock(jobLock);
-            job = std::move(jobs.front());
-            jobs.erase(jobs.begin());
+            auto next = std::ranges::find_if(jobs, [](const auto& j) { return !j->later; });
+            if (next == jobs.end()) next = jobs.begin();
+            job = std::move(*next);
+            jobs.erase(next);
         }
         job->binary = compile(job->type, job->hash, job->source);
         Locked lock(jobLock);
@@ -1042,12 +1053,14 @@ void noteMissing(GLenum type, uint64_t hash, const std::string& source) {
     }
 }
 
-uint64_t stageHash(GLenum type, const std::string& source) {
-    return XXH3_64bits_withSeed(source.data(), source.size(), GeneratorVersion * 2 + (type == GL_CG_VERTEX_SHADER_EXT));
+// The compiler has tried it and failed
+bool refused(uint64_t hash) {
+    const auto it = binaries.find(hash);
+    return it != binaries.end() && it->second.empty();
 }
 
 // The shader if it is ready. 0: a thread is at work on it, or it does not compile.
-GLuint findStage(GLenum type, const std::string& source, uint64_t hash, bool wait) {
+GLuint findStage(GLenum type, const std::string& source, uint64_t hash, bool wait, bool later = false) {
     if (const auto it = stages.find(hash); it != stages.end()) {
         return it->second;
     }
@@ -1057,7 +1070,7 @@ GLuint findStage(GLenum type, const std::string& source, uint64_t hash, bool wai
             if (requested.insert(hash).second) {
                 frameStats.shaderBuilds++;
                 Locked lock(jobLock);
-                jobs.push_back(std::make_unique<Job>(Job{type, hash, source, {}}));
+                jobs.push_back(std::make_unique<Job>(Job{type, hash, source, {}, later}));
                 sceKernelSignalSema(jobSema, 1);
             }
             return 0;
@@ -1166,35 +1179,28 @@ static void setLayout(GLuint program, uint32_t layout) {
     }
 }
 
-GLuint compileProgram(const char* vertex, const char* fragment, const char* name) {
-    const GLuint vs = findStage(GL_CG_VERTEX_SHADER_EXT, vertex, stageHash(GL_CG_VERTEX_SHADER_EXT, vertex), true);
-    const GLuint fs = findStage(GL_CG_FRAGMENT_SHADER_EXT, fragment, stageHash(GL_CG_FRAGMENT_SHADER_EXT, fragment), true);
-    return vs && fs ? linkProgram(vs, fs, name) : 0;
-}
-
 GLuint screenProgram(const char* functions, const char* body, int size, int samplers, bool depths, const char* name) {
     const std::string vertexBody = "  oPos = float4(aPos, 1.0);\n  oTex = aTex0;\n";
-    std::string cgVertex = "void main(float3 aPos, float2 aTex0, out float4 oPos : POSITION, out float2 oTex : TEXCOORD0) {\n" + vertexBody + "}\n";
     std::string vertex = GlslPrelude;
     vertex += "layout(location = 0) in vec3 aPos;\nlayout(location = 1) in vec2 aTex0;\nlayout(location = 0) out vec2 oTex;\n"
               "out gl_PerVertex { vec4 gl_Position; };\n#define oPos gl_Position\nvoid main() {\n" + vertexBody + "}\n";
     // Depths need 32 bits: tools/vsc.py translates what has a highp sampler with --no-half
-    std::string cgFragment = format("#define depth(at) tex2D<float>(t0, at)\nuniform float4 f[{}];\n", size), fragment = GlslPrelude;
+    std::string fragment = GlslPrelude;
     fragment += "#define depth(at) texture(t0, at).x\n";
-    fragment += format("layout(push_constant) uniform Uniforms {{ vec4 f[{}]; }};\n", size);
+    if (size) {
+        fragment += format("layout(push_constant) uniform Uniforms {{ vec4 f[{}]; }};\n", size);
+    }
     for (int i = 0; i < samplers; i++) {
-        cgFragment += format("uniform sampler2D t{0} : TEXUNIT{0};\n", i);
         fragment += format("layout(binding = {0}) uniform {1}sampler2D t{0};\n", i, depths ? "highp " : "");
     }
-    cgFragment += format("{}float4 main(float2 uv : TEXCOORD0) : COLOR {{\n  float4 result;\n{}  return result;\n}}\n", functions, body);
     fragment += format("layout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 oColor;\n{}void main() {{\n  float4 result;\n{}  oColor = result;\n}}\n",
                        functions, body);
-    const auto stage = [](GLenum type, const std::string& glsl, const std::string& cg) {
+    const auto stage = [](GLenum type, const std::string& glsl) {
         const uint64_t hash = glslHash(type, glsl);
         noteMissing(type, hash, glsl);
-        return findStage(type, cg, hash, true);
+        return findStage(type, glsl, hash, true);
     };
-    const GLuint vs = stage(GL_CG_VERTEX_SHADER_EXT, vertex, cgVertex), fs = stage(GL_CG_FRAGMENT_SHADER_EXT, fragment, cgFragment);
+    const GLuint vs = stage(GL_CG_VERTEX_SHADER_EXT, vertex), fs = stage(GL_CG_FRAGMENT_SHADER_EXT, fragment);
     const GLuint program = vs && fs ? linkProgram(vs, fs, name) : 0;
     const vglVertexField fields[] = {{"aPos", SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0}, {"aTex0", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 12}};
     if (program && !vglProgramVertexLayout(program, fields, 2, 20)) {
@@ -1208,22 +1214,22 @@ void initShaders() {
     sceKernelCreateLwMutex(&jobLock, "shader_jobs", 0, 0, nullptr);
     sceKernelCreateLwMutex(&compilerLock, "shader_compiler", 0, 0, nullptr);
     jobSema = sceKernelCreateSema("shader_jobs", 0, 0, 0x7fffffff, nullptr);
-    // vitaGL's own allocator is for one thread only
-    shark_set_allocators(malloc, free);
-    shark_install_log_cb(compilerMessage);
-    shark_set_warnings_level(SHARK_WARN_SILENT);
-    readBinaries("app0:shaders.bin", binaries);
+    sceIoRemove(DATA_DIR "/shaders.bin");  // Of older versions, by another compiler
     readBinaries(SHADER_FILE, binaries);
     absl::flat_hash_map<uint64_t, std::vector<uint8_t>> ours;
     readBinaries("app0:" VSC_FILE, ours);
     readBinaries(DATA_DIR "/" VSC_FILE, ours);
-    Log.info("{} shaders are ready, and {} of vita-shaderc", binaries.size(), ours.size());
+    Log.info("{} shaders from the PC, {} compiled here", ours.size(), binaries.size());
     // Without what a crash may have left at the end
     if (const SceUID file = sceIoOpen(SHADER_FILE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777); file >= 0) {
         for (const auto& [hash, data] : binaries) append(file, hash, data);
         sceIoClose(file);
     }
-    for (auto& [hash, data] : ours) binaries[hash] = std::move(data);
+    if (options.vsc == 2) {
+        binaries.clear();
+    } else {
+        for (auto& [hash, data] : ours) binaries[hash] = std::move(data);
+    }
     const SceUID thread = sceKernelCreateThread("shaders", compilerThread, 185, 512 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
     sceKernelStartThread(thread, 0, nullptr);
 }
@@ -1237,7 +1243,7 @@ static void complete(Program& program, GLuint vs, GLuint fs) {
 }
 
 bool finishShaders() {
-    if (pending.empty()) {
+    if (pending.empty() && pendingVariants.empty()) {
         return false;
     }
     {
@@ -1246,15 +1252,26 @@ bool finishShaders() {
         finished.clear();
     }
     bool any = false;
+    static const std::string none;
     std::erase_if(pending, [&](const Pending& p) {
         if (!binaries.contains(p.vertex) || !binaries.contains(p.fragment)) {
             return false;
         }
-        static const std::string none;
         const GLuint vs = findStage(GL_CG_VERTEX_SHADER_EXT, none, p.vertex, false);
         const GLuint fs = findStage(GL_CG_FRAGMENT_SHADER_EXT, none, p.fragment, false);
         if (vs && fs) {
             complete(*p.program, vs, fs);
+            any = true;
+        }
+        return true;
+    });
+    std::erase_if(pendingVariants, [&](const PendingVariant& p) {
+        if (!binaries.contains(p.fragment)) {
+            return false;
+        }
+        if (!refused(p.fragment)) {
+            // findVariant makes it when it is needed again
+            std::erase_if(p.program->variants, [&](const auto& v) { return v.first == p.known && !v.second; });
             any = true;
         }
         return true;
@@ -1344,27 +1361,18 @@ const Program& lookUpProgram(const ShaderConfig& source, bool replaceAlpha, unsi
         slot->replaceAlpha = replaceAlpha;
         if (options.trace) {
             const SceUID file = sceIoOpen(DATA_DIR "/sources.txt", SCE_O_WRONLY | SCE_O_CREAT | (slot->number == 1 ? SCE_O_TRUNC : SCE_O_APPEND), 0777);
-            const auto text = format("==== {}\n{}----\n{}", slot->number, generator.vertex, generator.fragment);
+            const auto text = format("==== {}\n{}----\n{}", slot->number, generator.glslVertex, generator.glslFragment);
             sceIoWrite(file, text.data(), text.size());
             sceIoClose(file);
         }
-        uint64_t vertex = 0, fragment = 0;
-        bool ours = false;
-        if (options.vsc) {
-            vertex = glslHash(GL_CG_VERTEX_SHADER_EXT, generator.glslVertex);
-            fragment = glslHash(GL_CG_FRAGMENT_SHADER_EXT, generator.glslFragment);
-            noteMissing(GL_CG_VERTEX_SHADER_EXT, vertex, generator.glslVertex);
-            noteMissing(GL_CG_FRAGMENT_SHADER_EXT, fragment, generator.glslFragment);
-            ours = binaries.contains(vertex) && binaries.contains(fragment);  // The stages of a pair fit only if both are ours
-        }
-        if (!ours) {
-            vertex = stageHash(GL_CG_VERTEX_SHADER_EXT, generator.vertex);
-            fragment = stageHash(GL_CG_FRAGMENT_SHADER_EXT, generator.fragment);
-        }
-        Log.debug("program {} from {}, {:016x}", slot->number, ours ? "vita-shaderc" : "the compiler of the Vita", fragment);
-        slot->vertexHash = ours ? vertex : 0;
-        const GLuint vs = findStage(GL_CG_VERTEX_SHADER_EXT, generator.vertex, vertex, wait);
-        const GLuint fs = findStage(GL_CG_FRAGMENT_SHADER_EXT, generator.fragment, fragment, wait);
+        const uint64_t vertex = glslHash(GL_CG_VERTEX_SHADER_EXT, generator.glslVertex);
+        const uint64_t fragment = glslHash(GL_CG_FRAGMENT_SHADER_EXT, generator.glslFragment);
+        noteMissing(GL_CG_VERTEX_SHADER_EXT, vertex, generator.glslVertex);
+        noteMissing(GL_CG_FRAGMENT_SHADER_EXT, fragment, generator.glslFragment);
+        Log.debug("program {}, {:016x}", slot->number, fragment);
+        slot->vertexHash = vertex;
+        const GLuint vs = findStage(GL_CG_VERTEX_SHADER_EXT, generator.glslVertex, vertex, wait);
+        const GLuint fs = findStage(GL_CG_FRAGMENT_SHADER_EXT, generator.glslFragment, fragment, wait);
         if (vs && fs) {
             complete(*slot, vs, fs);
         } else if (!wait) {
@@ -1413,7 +1421,10 @@ const Program& findVariant(const Program& program, uint64_t known) {
         generator.fragmentStage();
         const uint64_t fragment = glslHash(GL_CG_FRAGMENT_SHADER_EXT, generator.glslFragment);
         noteMissing(GL_CG_FRAGMENT_SHADER_EXT, fragment, generator.glslFragment);
-        if (binaries.contains(fragment) && generator.fs.size == program.fragmentSize) {
+        if (!binaries.contains(fragment) && generator.fs.size == program.fragmentSize) {
+            findStage(GL_CG_FRAGMENT_SHADER_EXT, generator.glslFragment, fragment, false, true);
+            pendingVariants.push_back({const_cast<Program*>(&program), known, fragment});
+        } else if (binaries.contains(fragment) && generator.fs.size == program.fragmentSize) {
             static const std::string none;
             const GLuint vs = findStage(GL_CG_VERTEX_SHADER_EXT, none, program.vertexHash, false);
             const GLuint fs = findStage(GL_CG_FRAGMENT_SHADER_EXT, none, fragment, false);

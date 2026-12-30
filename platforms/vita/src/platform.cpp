@@ -132,7 +132,6 @@ void initGl() {
     vglSetParamBufferSize(8 * 1024 * 1024);
     vglUseTripleBuffering(GL_TRUE);
     vglSetupRenderTargetScenesNum(1, 8);  // The picture is drawn in many passes, and none shall wait for the one before
-    vglSetupRuntimeShaderCompiler(SHARK_OPT_FAST, 1, 0, 1);
     // Leaves memory for the shader compiler, sound and the threads
     vglInitWithCustomThreshold(0, 960, 544, 20 * 1024 * 1024, 0, 0, 0, SCE_GXM_MULTISAMPLE_NONE);
     vglSetDisplayCallback(pictureDone);

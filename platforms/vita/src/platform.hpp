@@ -31,7 +31,7 @@ struct Options {
     bool profile = false;
     bool remote = false;  // Buttons also come from ux0:data/dusklight/pad.txt, for tests from the PC
     int clock = 444;
-    bool vsc = true;  // Use the programs of vita-shaderc where there are any
+    int vsc = 1;  // 2: compile every shader on the Vita, without the programs from the PC and from earlier, for tests
     int trace = 0;  // 1: time of every scene of the GPU, 2: of every draw, 3: of the first 10, 20, 30... draws, and the sources of the shaders. Slow.
 };
 extern Options options;

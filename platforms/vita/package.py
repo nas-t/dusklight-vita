@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 TITLE_ID = "DUSKLIGHT"
-LIBS = """vitaGL vitashark mathneon SceShaccCgExt taihen_stub SceShaccCg_stub SceCommonDialog_stub SceGxm_stub SceDisplay_stub
+LIBS = """vitaGL mathneon SceCommonDialog_stub SceGxm_stub SceDisplay_stub
  SceAppMgr_stub SceCtrl_stub SceTouch_stub SceMotion_stub ScePower_stub SceKernelDmacMgr_stub SceSysmodule_stub SceAudio_stub SceRtc_stub
  SceAppUtil_stub SceLibKernel_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceKernelModulemgr_stub z stdc++ m c gcov""".split()
 VITAGL_FLAGS = ["NO_SPLASHSCREEN=1", "HAVE_UNFLIPPED_FBOS=1", "STORE_DEPTH_STENCIL=1", "LOG_ERRORS=1", "SINGLE_THREADED_GC=1"]
@@ -33,6 +33,8 @@ def vitagl(b):
 
 
 def link(b, groups, pad=0):
+    if not b.shaderc_library().exists():
+        sys.exit(f"{b.shaderc_library()} is missing: run vita/build.py of vita-shaderc")
     vgl = vitagl(b)
     objs = []
     for g, files in groups.items():
@@ -48,7 +50,7 @@ def link(b, groups, pad=0):
     order.write_text(".text : {\n" + "\n".join(f"*(.text.hot.{x.split()[0]} .text.{x.split()[0]})" for x in hot) + "\n}\n")
     r = b.run([b.CXX, "-Wl,-q", padding, *(["-Wl,--section-ordering-file," + str(order)] if hot else []), "-Wl,--undefined=vita_pad", "-Wl,--gc-sections", "-Wl,--no-enum-size-warning", "-Wl,-z,nocopyreloc", "-Wl,-Map," + str(b.OUT / "dusklight.map"),
                "@" + str(rsp), "-L" + str(vgl), "-Wl,--whole-archive", "-lpthread", "-Wl,--no-whole-archive",
-               "-Wl,--start-group", *("-l" + x for x in LIBS), "-Wl,--end-group", "-o", elf])
+               b.shaderc_library(), "-Wl,--start-group", *("-l" + x for x in LIBS), "-Wl,--end-group", "-o", elf])
     (b.OUT / "link.log").write_text(r.stderr, encoding="utf-8")
     if r.returncode:
         undefined = {}
@@ -85,10 +87,7 @@ def pack(b, elf):
     run(b.tool("vita-make-fself"), "-c", velf, eboot)
     run(b.tool("vita-mksfoex"), "-s", f"TITLE_ID={TITLE_ID}", "-d", "ATTRIBUTE2=12", "-s", "APP_VER=01.00", "Dusklight", sfo)
     files = [(f, "sce_sys/" + str(f.relative_to(b.VITA / "sce_sys")).replace("\\", "/")) for f in sorted((b.VITA / "sce_sys").rglob("*")) if f.is_file()]
-    shaders = b.VITA / "shaders.bin"  # Compiled during tests, so that nobody has to wait for the common ones
-    if shaders.exists():
-        files.append((shaders, "shaders.bin"))
-    ours = b.VITA / "vsc.bin"  # The same translated on the PC by vita-shaderc; these come first
+    ours = b.VITA / "vsc.bin"  # Shaders of vita-shaderc from the PC
     if ours.exists():
         files.append((ours, "vsc.bin"))
     run(b.tool("vita-pack-vpk"), "-s", sfo, "-b", eboot, *(x for f, to in files for x in ("-a", f"{f}={to}")), vpk)

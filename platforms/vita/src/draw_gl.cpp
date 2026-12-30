@@ -1218,18 +1218,13 @@ const Program& blitProgram(int kind) {
     if (program.id || kind < 0) {
         return program;
     }
-    const char* vertex =
-        "void main(float3 aPos, float2 aTex0, out float4 oPos : POSITION, out float2 oTex : TEXCOORD0) {\n"
-        "  oPos = float4(aPos, 1.0);\n  oTex = aTex0;\n}\n";
-    std::string fragment = "uniform sampler2D t0 : TEXUNIT0;\n";
+    std::string fragment;
     const int format = kind & 0xff;
     const bool opaque = kind & 0x100;
     const bool depth = is_depth_format(format);
-    if (format == 0xfe || format == 0xfd) fragment += "uniform sampler2D t1 : TEXUNIT1;\n";
-    fragment += "float4 main(float2 uv : TEXCOORD0) : COLOR {\n";
     if (depth) {
         fragment +=
-            "  float z = floor(saturate(tex2D<float>(t0, uv)) * 16777215.0);\n"
+            "  float z = floor(saturate(depth(uv)) * 16777215.0);\n"
             "  float hi = floor(z / 65536.0), mid = floor((z - hi * 65536.0) / 256.0), lo = z - hi * 65536.0 - mid * 256.0;\n"
             "  float4 c = float4(hi, mid, lo, 255.0) / 255.0;\n";
     } else {
@@ -1239,37 +1234,32 @@ const Program& blitProgram(int kind) {
     const std::string intensity = "  float i = dot(c.rgb, float3(0.257, 0.504, 0.098)) + 16.0 / 255.0;\n";
     const std::string four = "  c = min(floor(c * 16.0), 15.0) / 15.0;\n";
     switch (format) {
-    case GX_TF_I4: fragment += intensity + "  i = min(floor(i * 16.0), 15.0) / 15.0;\n  return float4(i, i, i, i);\n"; break;
-    case GX_TF_I8: fragment += intensity + "  return float4(i, i, i, i);\n"; break;
-    case GX_TF_IA4: fragment += intensity + "  c = float4(i, i, i, c.a);\n" + four + "  return c;\n"; break;
-    case GX_TF_IA8: fragment += intensity + "  return float4(i, i, i, c.a);\n"; break;
-    case GX_TF_RGB565: fragment += "  return float4(c.rgb, 1.0);\n"; break;
-    case GX_CTF_R4: fragment += four + "  return c.rrrr;\n"; break;
-    case GX_CTF_RA4: fragment += four + "  return c.rrra;\n"; break;
-    case GX_CTF_RA8: fragment += "  return c.rrra;\n"; break;
-    case GX_CTF_A8: fragment += "  return c.aaaa;\n"; break;
-    case GX_CTF_R8: fragment += "  return c.rrrr;\n"; break;
-    case GX_CTF_G8: fragment += "  return c.gggg;\n"; break;
-    case GX_CTF_B8: fragment += "  return c.bbbb;\n"; break;
-    case GX_CTF_RG8: fragment += "  return c.rrrg;\n"; break;
-    case GX_CTF_GB8: fragment += "  return c.gggb;\n"; break;
-    case GX_TF_Z8: fragment += "  return c.rrrr;\n"; break;
-    case GX_CTF_Z4: fragment += four + "  return c.rrrr;\n"; break;
-    case GX_CTF_Z8M: fragment += "  return c.gggg;\n"; break;
-    case GX_CTF_Z8L: fragment += "  return c.bbbb;\n"; break;
-    case GX_TF_Z16: fragment += "  return c.rrrg;\n"; break;
-    case GX_CTF_Z16L: fragment += "  return c.gggb;\n"; break;
+    case GX_TF_I4: fragment += intensity + "  i = min(floor(i * 16.0), 15.0) / 15.0;\n  result = float4(i, i, i, i);\n"; break;
+    case GX_TF_I8: fragment += intensity + "  result = float4(i, i, i, i);\n"; break;
+    case GX_TF_IA4: fragment += intensity + "  c = float4(i, i, i, c.a);\n" + four + "  result = c;\n"; break;
+    case GX_TF_IA8: fragment += intensity + "  result = float4(i, i, i, c.a);\n"; break;
+    case GX_TF_RGB565: fragment += "  result = float4(c.rgb, 1.0);\n"; break;
+    case GX_CTF_R4: fragment += four + "  result = c.rrrr;\n"; break;
+    case GX_CTF_RA4: fragment += four + "  result = c.rrra;\n"; break;
+    case GX_CTF_RA8: fragment += "  result = c.rrra;\n"; break;
+    case GX_CTF_A8: fragment += "  result = c.aaaa;\n"; break;
+    case GX_CTF_R8: fragment += "  result = c.rrrr;\n"; break;
+    case GX_CTF_G8: fragment += "  result = c.gggg;\n"; break;
+    case GX_CTF_B8: fragment += "  result = c.bbbb;\n"; break;
+    case GX_CTF_RG8: fragment += "  result = c.rrrg;\n"; break;
+    case GX_CTF_GB8: fragment += "  result = c.gggb;\n"; break;
+    case GX_TF_Z8: fragment += "  result = c.rrrr;\n"; break;
+    case GX_CTF_Z4: fragment += four + "  result = c.rrrr;\n"; break;
+    case GX_CTF_Z8M: fragment += "  result = c.gggg;\n"; break;
+    case GX_CTF_Z8L: fragment += "  result = c.bbbb;\n"; break;
+    case GX_TF_Z16: fragment += "  result = c.rrrg;\n"; break;
+    case GX_CTF_Z16L: fragment += "  result = c.gggb;\n"; break;
     // A copy of the picture as indices into a palette with 256 or 16 colors
-    case 0xfe: fragment += "  return tex2D(t1, float2((floor(c.r * 255.0 + 0.5) + 0.5) / 256.0, 0.5));\n"; break;
-    case 0xfd: fragment += "  return tex2D(t1, float2((floor(c.r * 15.0 + 0.5) + 0.5) / 16.0, 0.5));\n"; break;
-    default: fragment += "  return c;\n"; break;
+    case 0xfe: fragment += "  result = tex2D(t1, float2((floor(c.r * 255.0 + 0.5) + 0.5) / 256.0, 0.5));\n"; break;
+    case 0xfd: fragment += "  result = tex2D(t1, float2((floor(c.r * 15.0 + 0.5) + 0.5) / 16.0, 0.5));\n"; break;
+    default: fragment += "  result = c;\n"; break;
     }
-    fragment += "}\n";
-    program.id = compileProgram(vertex, fragment.c_str(), "copy");
-    const vglVertexField fields[] = {{"aPos", SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0}, {"aTex0", SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 12}};
-    if (program.id) {
-        vglProgramVertexLayout(program.id, fields, 2, 20);
-    }
+    program.id = screenProgram("", fragment.c_str(), 0, format == 0xfe || format == 0xfd ? 2 : 1, depth, "copy");
     applied.program = ~0u;
     return program;
 }

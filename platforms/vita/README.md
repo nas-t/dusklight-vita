@@ -29,8 +29,8 @@ Everything is drawn in 960x544, without upscaling. What makes the game faster gi
   (`include/helpers/duskonvita/LICENSE`). `fast=0` in `args.txt` turns them off, and `fast=2` calculates both ways and writes to
   the log how often they differ.
 - The GPU copies grass and flowers itself, and the rooms of the small map are kept as a picture.
-- Most materials have constants that are 0 or 1. For them there are shorter shaders in `vsc.bin`. One that is missing is written to
-  `vsc_missing.bin`, and the ordinary shader stays in use.
+- Most materials have constants that are 0 or 1. For them there are shorter shaders in `vsc.bin`. One that is missing is
+  compiled in the background, and the ordinary shader stays in use until then. `vsc_missing.bin` collects the sources of missing ones.
 
 ## Building
 
@@ -40,7 +40,9 @@ Everything is drawn in 960x544, without upscaling. What makes the game faster gi
 4. Unpack the dependencies into `../deps` (or `DUSK_VITA_DEPS`), as folders with these names: `abseil` 20240722.0, `cxxopts` 3.3.1,
    `fmt` 12.1.0, `imgui` 1.91.9b-docking, `json` (nlohmann), `miniz` 3.0.2, `picosha2` 1.0.1, `rmlui` f00a0fe, `sdl3` 3.4.10,
    `xxhash` 0.8.3.
-5. Set `VITASDK` and run `python platforms/vita/build.py`. The VPK ends up in `../build` (or `DUSK_VITA_BUILD`).
+5. Build [vita-shaderc](https://github.com/nas-t/vita-shaderc) for the Vita with its `vita/build.py` and name its folder in
+   `DUSK_VITA_SHADERC`.
+6. Set `VITASDK` and run `python platforms/vita/build.py`. The VPK ends up in `../build` (or `DUSK_VITA_BUILD`).
 
 `DUSK_VITA_PGO=generate` builds a version that counts on the Vita which code runs. The compiler uses the counts from `../counts`
 (`DUSK_VITA_COUNTS`) in later builds. They are not part of the repository, and without them the game is slower.
@@ -69,8 +71,10 @@ American and the Japanese disc contain only one language. `language=0` to `4` in
 For tests there is also `ux0:data/dusklight/args.txt`, which comes before the page. It has one setting per line, for example
 `iso=...` with the path of the disc image or `log=1`. `bloom` is 0 to 2, `shadows` 0 (auto) to 2 (fine). `showfps` is 0 or 1. `fps=30` never shows more than 30 pictures per second, `fps=60` always tries. `effects=1`
 (default) shows ambient occlusion and finer shadows where the GPU has enough time left, `effects=2` always. `effects=0` never
-does, and `fps=0` then goes up to 60 pictures per second where possible. The log is `ux0:data/dusklight/log.txt`. A shader that is missing in `vsc.bin` is compiled on the Vita, for which
-`libshacccg.suprx` has to be installed. It is not included either.
+does, and `fps=0` then goes up to 60 pictures per second where possible. The log is `ux0:data/dusklight/log.txt`. A shader that is missing in `vsc.bin` is compiled on the Vita by
+[vita-shaderc](https://github.com/nas-t/vita-shaderc), which is linked into the game. That takes about a quarter of a second for most shaders and is done once.
+`libshacccg.suprx` is not needed and never loaded.
+`vsc=2` ignores `vsc.bin` and what was compiled before, for tests.
 
 ## Saved games
 

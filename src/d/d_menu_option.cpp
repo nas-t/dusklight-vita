@@ -3109,8 +3109,8 @@ u8 dMenu_Option_c::yesnoWakuAlpahAnm(u8 i_idx) {
 
 #ifdef __vita__
 static const int VITA_FPS[3] = {30, 60, 0};
-enum VitaSetting { VITA_STICK, VITA_EFFECTS, VITA_RATE, VITA_BLOOM, VITA_SHADOWS, VITA_SHOW_FPS, VITA_SETTINGS };
-static const int VITA_COUNT[VITA_SETTINGS] = {2, 3, 3, 3, 3, 2};  // Values of each setting
+enum VitaSetting { VITA_STICK, VITA_EFFECTS, VITA_RATE, VITA_BLOOM, VITA_SHADOWS, VITA_SAMPLES, VITA_SHOW_FPS, VITA_SETTINGS };
+static const int VITA_COUNT[VITA_SETTINGS] = {2, 3, 3, 3, 3, 3, 2};  // Values of each setting
 
 struct VitaTexts {
     const char* label[VITA_SETTINGS];
@@ -3118,16 +3118,16 @@ struct VitaTexts {
 };
 // In the order of OSGetLanguage, in the code page of the game's fonts
 static const VitaTexts VITA_TEXTS[5] = {
-    {{"Right Stick", "Extra Effects", "Frame Rate", "Bloom", "Shadows", "Show fps"},
-     {{"Original", "Free Camera"}, {"Off", "Auto", "On"}, {"30 fps", "60 fps", "Auto"}, {"Off", "Classic", "Soft"}, {"Auto", "Normal", "Fine"}, {"Off", "On"}}},
-    {{"Rechter Stick", "Zusatzeffekte", "Bildrate", "Leuchteffekt", "Schatten", "Bildrate zeigen"},
-     {{"Original", "Freie Kamera"}, {"Aus", "Auto", "An"}, {"30 fps", "60 fps", "Auto"}, {"Aus", "Klassisch", "Weich"}, {"Auto", "Normal", "Fein"}, {"Aus", "An"}}},
-    {{"Stick droit", "Effets en plus", "Images/s", "Halo lumineux", "Ombres", "Afficher fps"},
-     {{"Original", "Cam\xE9ra libre"}, {"Non", "Auto", "Oui"}, {"30 fps", "60 fps", "Auto"}, {"Non", "Classique", "Doux"}, {"Auto", "Normales", "Fines"}, {"Non", "Oui"}}},
-    {{"Stick derecho", "Efectos extra", "Im\xE1genes/s", "Resplandor", "Sombras", "Mostrar fps"},
-     {{"Original", "C\xE1mara libre"}, {"No", "Auto", "S\xED"}, {"30 fps", "60 fps", "Auto"}, {"No", "Cl\xE1sico", "Suave"}, {"Auto", "Normales", "Finas"}, {"No", "S\xED"}}},
-    {{"Levetta destra", "Effetti extra", "Fotogrammi/s", "Bagliore", "Ombre", "Mostra fps"},
-     {{"Originale", "Libera"}, {"No", "Auto", "S\xEC"}, {"30 fps", "60 fps", "Auto"}, {"No", "Classico", "Morbido"}, {"Auto", "Normali", "Fini"}, {"No", "S\xEC"}}},
+    {{"Right Stick", "Extra Effects", "Frame Rate", "Bloom", "Shadows", "Multisampling", "Show fps"},
+     {{"Original", "Free Camera"}, {"Off", "Auto", "On"}, {"30 fps", "60 fps", "Auto"}, {"Off", "Classic", "Soft"}, {"Auto", "Normal", "Fine"}, {"Off", "2x", "4x"}, {"Off", "On"}}},
+    {{"Rechter Stick", "Zusatzeffekte", "Bildrate", "Leuchteffekt", "Schatten", "Multisampling", "Bildrate zeigen"},
+     {{"Original", "Freie Kamera"}, {"Aus", "Auto", "An"}, {"30 fps", "60 fps", "Auto"}, {"Aus", "Klassisch", "Weich"}, {"Auto", "Normal", "Fein"}, {"Aus", "2x", "4x"}, {"Aus", "An"}}},
+    {{"Stick droit", "Effets en plus", "Images/s", "Halo lumineux", "Ombres", "Multisampling", "Afficher fps"},
+     {{"Original", "Cam\xE9ra libre"}, {"Non", "Auto", "Oui"}, {"30 fps", "60 fps", "Auto"}, {"Non", "Classique", "Doux"}, {"Auto", "Normales", "Fines"}, {"Non", "2x", "4x"}, {"Non", "Oui"}}},
+    {{"Stick derecho", "Efectos extra", "Im\xE1genes/s", "Resplandor", "Sombras", "Multisampling", "Mostrar fps"},
+     {{"Original", "C\xE1mara libre"}, {"No", "Auto", "S\xED"}, {"30 fps", "60 fps", "Auto"}, {"No", "Cl\xE1sico", "Suave"}, {"Auto", "Normales", "Finas"}, {"No", "2x", "4x"}, {"No", "S\xED"}}},
+    {{"Levetta destra", "Effetti extra", "Fotogrammi/s", "Bagliore", "Ombre", "Multisampling", "Mostra fps"},
+     {{"Originale", "Libera"}, {"No", "Auto", "S\xEC"}, {"30 fps", "60 fps", "Auto"}, {"No", "Classico", "Morbido"}, {"Auto", "Normali", "Fini"}, {"No", "2x", "4x"}, {"No", "S\xEC"}}},
 };
 
 static const VitaTexts& vitaTexts() {
@@ -3172,6 +3172,7 @@ void dMenu_Option_c::showVitaPage(bool i_show) {
         mVitaValue[VITA_RATE] = s.fps == 0 ? 2 : s.fps > 30 ? 1 : 0;
         mVitaValue[VITA_BLOOM] = cLib_minMaxLimit<int>(s.bloom, 0, 2);
         mVitaValue[VITA_SHADOWS] = cLib_minMaxLimit<int>(s.shadows, 0, 2);
+        mVitaValue[VITA_SAMPLES] = cLib_minMaxLimit<int>(s.samples / 2, 0, 2);
         mVitaValue[VITA_SHOW_FPS] = s.showFps != 0;
         mVitaRow = mVitaTop = 0;
         for (int i = 0; i < 2; i++) {
@@ -3226,7 +3227,7 @@ void dMenu_Option_c::vita_move() {
             mVitaValue[VITA_EFFECTS] = 0;
         }
         vita::change({mVitaValue[VITA_EFFECTS], VITA_FPS[mVitaValue[VITA_RATE]], mVitaValue[VITA_BLOOM], mVitaValue[VITA_SHADOWS],
-                      mVitaValue[VITA_SHOW_FPS], mVitaValue[VITA_STICK]});
+                      mVitaValue[VITA_SHOW_FPS], mVitaValue[VITA_SAMPLES] * 2, mVitaValue[VITA_STICK]});
         field_0x3da = left ? -5 : 5;
         field_0x3ef = OPTION_SELECT(PROC_CHANGE_MOVE_e);
         field_0x3f5 = OPTION_SELECT(PROC_ATTEN_e);

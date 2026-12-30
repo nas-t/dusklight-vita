@@ -139,6 +139,7 @@ void readArguments(const char* path) {
             vita::options.bloom = std::min<int>(number, 2);
         }
         else if (name == "shadows") vita::options.shadows = number;
+        else if (name == "samples") vita::options.samples = number;
         else if (name == "fast") vita::fastMode = number, vita::applyFast();
         else if (name == "showfps") vita::options.showFps = number != 0;
         else if (name == "stick") vita::options.freeCamera = number != 0;
@@ -500,7 +501,7 @@ int pageLanguage() {
 }
 
 Settings settings() {
-    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows, options.showFps, options.freeCamera};
+    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows, options.showFps, options.samples, options.freeCamera};
 }
 
 void change(const Settings& s) {
@@ -509,14 +510,16 @@ void change(const Settings& s) {
     options.bloom = s.bloom;
     options.shadows = s.shadows;
     options.showFps = s.showFps;
+    options.samples = s.samples;
     options.freeCamera = s.stick != 0;
     dusk::getSettings().game.freeCamera.setValue(options.freeCamera);
 }
 
 void saveSettings() {
-    char text[100];
+    char text[120];
     const Settings s = settings();
-    const int size = snprintf(text, sizeof(text), "effects=%d\nfps=%d\nbloom=%d\nshadows=%d\nshowfps=%d\nstick=%d\n", s.effects, s.fps, s.bloom, s.shadows, s.showFps, s.stick);
+    const int size = snprintf(text, sizeof(text), "effects=%d\nfps=%d\nbloom=%d\nshadows=%d\nshowfps=%d\nsamples=%d\nstick=%d\n", s.effects, s.fps, s.bloom, s.shadows, s.showFps,
+                              s.samples, s.stick);
     const SceUID file = sceIoOpen(SETTINGS_FILE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (file < 0 || sceIoWrite(file, text, size) != size) {
         log("cannot write " SETTINGS_FILE);

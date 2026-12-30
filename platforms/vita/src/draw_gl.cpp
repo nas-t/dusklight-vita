@@ -1828,8 +1828,19 @@ void initRenderer() {
     beginFrame();
 }
 
+// Of the picture only. What gets drawn elsewhere and the copies have one sample for each pixel
+static void setSamples() {
+    static int samples = 0;
+    if (samples != options.samples) {
+        samples = options.samples;
+        glBindFramebuffer(GL_FRAMEBUFFER, efb.framebuffer);
+        glFramebufferTexture2DMultisample(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, efb.color, 0, samples);
+    }
+}
+
 void beginFrame() {
     target = &efb;
+    setSamples();
     efbIsDisplay = !pagesMove && vglUseDisplayBuffer(efb.framebuffer);  // Saves a pass
     if (finishShaders()) {
         applied.program = ~0u;

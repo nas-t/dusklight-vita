@@ -21,6 +21,7 @@ struct Options {
     int bloom = 1;  // 0 off, 1 as on the GameCube, 2 soft and four times as slow
     bool seconds = false;  // Logs how long the GPU took, each second
     int shadows = 0;  // 0: fine ones belong to the effects, 1: never, 2: always
+    int samples = 0;  // Multisampling: 0, 2 or 4 samples for each pixel
     bool showFps = false;  // In the corner of the picture
     bool freeCamera = false;  // The right stick moves the camera around Link, SELECT looks through his eyes
     int language = -1;  // In the order of OSGetLanguage, -1: the one of the Vita

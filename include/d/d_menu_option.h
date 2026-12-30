@@ -129,7 +129,7 @@ public:
     bool mVitaPage;    // The second page, behind the button Z or L and R
     u8 mVitaRow;       // On the screen, which has room for five
     u8 mVitaTop;       // What is in the first of them
-    u8 mVitaValue[6];  // See VitaSetting
+    u8 mVitaValue[7];  // See VitaSetting
     vita::Settings mVitaBefore;
 #endif
 

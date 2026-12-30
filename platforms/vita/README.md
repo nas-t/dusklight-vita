@@ -35,7 +35,7 @@ Everything is drawn in 960x544, without upscaling. What makes the game faster gi
 
 1. `git submodule update --init extern/aurora extern/borealis`
 2. `git -C extern/aurora apply ../../platforms/vita/patches/aurora.patch`
-3. Put [vitaGL2](https://github.com/nas-t/vitaGL2), commit `f473315350` or newer, next to this checkout as `vitaGL2` (or name it in
+3. Put [vitaGL2](https://github.com/nas-t/vitaGL2), commit `511a03a18d` or newer, next to this checkout as `vitaGL2` (or name it in
    `DUSK_VITA_VITAGL`). It is used without changes.
 4. Unpack the dependencies into `../deps` (or `DUSK_VITA_DEPS`), as folders with these names: `abseil` 20240722.0, `cxxopts` 3.3.1,
    `fmt` 12.1.0, `imgui` 1.91.9b-docking, `json` (nlohmann), `miniz` 3.0.2, `picosha2` 1.0.1, `rmlui` f00a0fe, `sdl3` 3.4.10,
@@ -62,12 +62,17 @@ The options of the game have a second page "PS Vita". L and R go around the coll
 | Frame Rate | 30 fps (default), 60 fps (always tries), Auto (60 where the Vita is fast enough, only without extra effects) |
 | Bloom | Off, Classic (default, as on the GameCube), Soft (looks better, takes about four times as long) |
 | Shadows | Auto (default: fine together with the extra effects), Normal, Fine |
+| Multisampling | Off (default), 2x, 4x: smooth edges, takes time of the GPU, see below |
 | Show fps | Off (default), On: the pictures per second in the upper left corner |
 
 With "Free Camera" the right stick turns the camera around Link in every direction, and it stays there until L brings it back
 behind him. SELECT changes to the view through his eyes and back; there and while aiming the right stick looks around as well.
 
-They apply at once and are kept in `ux0:data/dusklight/settings.txt` after the question at the end is answered with yes.
+"Multisampling" smooths the edges of everything that is made of triangles, not those inside of a texture, such as leaves. In the places
+measured, 2x takes the GPU about 2 ms more for each picture and 4x 4 to 8 ms, with 30 pictures per second in all of them while standing. In water and
+in big fights 4x falls to 22 to 25. With "Extra Effects" on Auto, these come less often then.
+
+The settings apply at once and are kept in `ux0:data/dusklight/settings.txt` after the question at the end is answered with yes.
 
 Z of the GameCube (Midna) is a short tap on the right half of the rear touchpad, or a touch on the
 upper right corner of the screen. Fingers that rest or slide on the rear touchpad do nothing.
@@ -78,7 +83,7 @@ With a European disc the game takes the language of the Vita: English, German, F
 American and the Japanese disc contain only one language. `language=0` to `4` in `args.txt` (in this order) chooses another one.
 
 For tests there is also `ux0:data/dusklight/args.txt`, which comes before the page. It has one setting per line, for example
-`iso=...` with the path of the disc image or `log=1`. `bloom` is 0 to 2, `shadows` 0 (auto) to 2 (fine). `showfps` is 0 or 1. `stick=1` is the free camera. `fps=30` never shows more than 30 pictures per second, `fps=60` always tries. `effects=1`
+`iso=...` with the path of the disc image or `log=1`. `bloom` is 0 to 2, `shadows` 0 (auto) to 2 (fine). `showfps` is 0 or 1. `samples` is 0, 2 or 4. `stick=1` is the free camera. `fps=30` never shows more than 30 pictures per second, `fps=60` always tries. `effects=1`
 (default) shows ambient occlusion and finer shadows where the GPU has enough time left, `effects=2` always. `effects=0` never
 does, and `fps=0` then goes up to 60 pictures per second where possible. The log is `ux0:data/dusklight/log.txt`. A shader that is missing in `vsc.bin` is compiled on the Vita by
 [vita-shaderc](https://github.com/nas-t/vita-shaderc), which is linked into the game. That takes about a quarter of a second for most shaders and is done once.

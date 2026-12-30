@@ -8,6 +8,7 @@ struct Settings {
     int bloom;    // 0 off, 1 as on the GameCube, 2 soft
     int shadows;  // 0 fine with the effects, 1 normal, 2 fine
     int showFps;  // 1: the pictures per second in the corner
+    int samples;  // Multisampling: 0, 2 or 4 samples for each pixel
     int stick;    // The right stick. 0 as on the GameCube, 1 moves the camera around Link
 };
 Settings settings();

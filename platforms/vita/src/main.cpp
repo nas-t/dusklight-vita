@@ -260,6 +260,7 @@ void setEffects(uint32_t effects) {
     const float goal = effects & (vita::Occlusion | vita::OcclusionOnly) ? 1.0f : 0.0f;
     vita::occlusion += std::clamp(goal - vita::occlusion, -1.0f / 6, 1.0f / 16);  // Comes slowly, but goes when there is no time
     vita::occlusionOnly = effects & vita::OcclusionOnly;
+    vita::waterTakesAll = effects & vita::WaterTakesAll;
     const int bloom = effects & vita::SoftBloom ? 2 : vita::options.bloom, shadows = vita::options.shadows;
     game.bloomMode.setValue(bloom == 0 ? dusk::BloomMode::Off : bloom == 1 ? dusk::BloomMode::Classic : dusk::BloomMode::Dusk);
     game.shadowResolutionMultiplier.setValue(shadows == 2 || (shadows == 0 && effects & vita::FineShadows) ? 2 : 1);

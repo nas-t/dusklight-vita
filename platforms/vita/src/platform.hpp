@@ -43,7 +43,8 @@ extern int fastMode;  // 1: shortcuts with the same results, 0: without them, 2:
 void applyFast();
 void describeFast(char* text, unsigned size);
 
-enum Effect : uint32_t { Occlusion = 1, SoftBloom = 2, FineShadows = 4, OcclusionOnly = 8 /* to look at it */ };
+extern bool waterTakesAll;  // Water also shows what stands in front of it, as on the GameCube
+enum Effect : uint32_t { Occlusion = 1, SoftBloom = 2, FineShadows = 4, OcclusionOnly = 8 /* to look at it */, WaterTakesAll = 16 /* the old way, to compare */ };
 extern int traceDraws, traceLimit, traceFrom, traceTo, traceStep;  // For trace=3
 extern int mostFrameBuffers;  // buffers=, to test with fewer
 extern bool manyPasses;  // bloom=3: the soft glow drawn like on the PC, to compare

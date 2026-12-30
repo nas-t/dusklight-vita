@@ -93,12 +93,15 @@ struct Program {
     std::unique_ptr<aurora::gx::ShaderConfig> config;
     uint64_t vertexHash = 0;
     bool replaceAlpha = false;
+    uint8_t movedMaps = 0;  // Textures that are read at places another texture moves
+    unsigned options = 0;   // What findProgram got as sameLights
 };
 // What of the constants is 0 or 1, two bits for each color and each alpha, and the program for that
 uint64_t knownConstants(const Program& program, const float (*registers)[4]);
 const Program& findVariant(const Program& program, uint64_t known);
 
 // The program for the state of GX, not usable while its shaders are compiled, unless `wait`. `sameLights`: per channel, whether alpha has the same lights as the color
+// Bit 2: many copies. Bit 3: the texture map in bits 4 to 6 is a copy of the picture with distances as alpha, see copyLater
 // Fills hash if it is 0: what the attributes of the config are
 const Program& findProgram(const aurora::gx::ShaderConfig& config, uint32_t (&attributeHash)[2], bool replaceAlpha, unsigned sameLights,
                            bool wait);

@@ -644,6 +644,8 @@ gfx::ClipRect scissor{0, 0, 640, 448};
 struct Draw {  // The state of the last draw
     PipelineConfig config{};
     const Program* program = nullptr;
+    const Program* base = nullptr;  // The program, or the one it is a kind of for what lies behind water
+    unsigned sameLights = 0;
     GLuint id = 0;  // Of the program, or of its variant for the constants
     GXVtxFmt fmt = GX_MAX_VTXFMT;
     uint8_t lineMode = 0;
@@ -984,12 +986,31 @@ void drawNow(const void* vertices, const uint16_t* indices, uint32_t count, cons
                                   vertexUniformSize * 16, fragmentUniforms, fragmentUniformSize * 16);
 }
 
-void copyLater(bool now);
+void copyLater(bool now, bool distances = false);
+struct {  // The last copy of the picture that was made when something needed it
+    std::weak_ptr<wgpu::GlTexture> gl;
+    bool distances = false;  // Its alpha is how far away things are
+} sceneCopy;
 struct {
     gfx::TextureHandle texture;  // None if no copy waits
     gfx::ClipRect rect;
     int kind;
 } waitingCopy;
+
+// Which texture map of the program is the copy of the picture and gets moved by waves, or -1
+int movedCopy(const Program& program) {
+    if (!program.movedMaps || waterTakesAll || target != &efb || depthNotLoaded || g_gxState.projType != GX_PERSPECTIVE) {
+        return -1;
+    }
+    const auto known = sceneCopy.distances ? sceneCopy.gl.lock() : nullptr;
+    for (unsigned i = 0; i < MaxTextures; i++) {
+        const auto& ref = g_gxState.textures[i].ref;
+        if ((program.movedMaps >> i & 1) && ref) {
+            if (waitingCopy.texture ? ref == waitingCopy.texture && (waitingCopy.kind & 0xff) == GX_TF_RGBA8 : known && ref->texture.gl == known) return i;
+        }
+    }
+    return -1;
+}
 
 // Brings OpenGL into the state of GX. Returns false if nothing can be drawn.
 bool prepare(GXPrimitive prim, GXVtxFmt fmt, bool copies = false) {
@@ -1024,18 +1045,28 @@ bool prepare(GXPrimitive prim, GXVtxFmt fmt, bool copies = false) {
         for (int i = 0; i < 2; i++) {
             if (state.colorChannelState[i].lightMask == state.colorChannelState[i + 2].lightMask) sameLights |= 1 << i;
         }
-        current.program = &findProgram(c.shaderConfig, current.attributeHash, current.replaceAlpha, sameLights, target != &efb);
+        current.sameLights = sameLights;
+        current.base = &findProgram(c.shaderConfig, current.attributeHash, current.replaceAlpha, sameLights, target != &efb);
     }
+    current.program = current.base;
     if (!current.program->usable) {
         state.dirty = 0;
         return false;
     }
-    useProgram(current.program->id);
     resolve_sampled_textures(current.program->info);
+    bool behind = false;
+    if (const int map = movedCopy(*current.base); map >= 0) {
+        const auto& program = findProgram(current.config.shaderConfig, current.attributeHash, current.replaceAlpha, current.sameLights | 8 | map << 4, false);
+        if (program.usable) {
+            current.program = &program;
+            behind = true;
+        }
+    }
+    useProgram(current.program->id);
     if (waitingCopy.texture) {
         for (unsigned i = 0; i < MaxTextures; i++) {
             if (waitingCopy.texture && current.program->info.sampledTextures.test(i) && state.textures[i].ref == waitingCopy.texture) {
-                copyLater(true);
+                copyLater(true, behind);
                 useProgram(current.program->id);
             }
         }
@@ -1934,17 +1965,59 @@ static void copyInto(const TextureHandle& texture, const Target& from, GLuint so
     blit(kind, texture->size.width, texture->size.height, rect.x / w, rect.y / h, (rect.x + rect.width) / w, (rect.y + rect.height) / h);
     bindTarget();
 }
+
+// The picture with distances as alpha, for water: 32 is 0, 32768 is 1, and each doubling of the distance a tenth
+static bool copyWithDistances(const TextureHandle& texture, ClipRect rect) {
+    // The first copy in a picture is half as large, and each of its texels is made of 2 x 2 pixels
+    const bool half = rect.width >= int(texture->size.width) * 3 / 2;
+    static GLuint programs[2];
+    if (!programs[0]) {
+        for (const bool h : {false, true}) {
+            // The nearest of the pixels around, so that no filtered sample has some of a figure's color but not its distance
+            std::string body = h ? "  float z = 1.0;\n" : "  float z = depth(uv);\n";
+            for (const char* offset : {"f[1].xy", "f[1].zw", "f[2].xy", "f[2].zw"}) {
+                if (h || offset[2] == '1') body += fmt::format("  z = min(z, min(depth(uv + {0}), depth(uv - {0})));\n", offset);
+            }
+            body += "  float near = max(z * f[0].x + f[0].y, 0.00002);\n"
+                    "  result = float4(tex2D(t1, uv).rgb, saturate(log2(near) * -0.1 - 0.5));\n";
+            programs[h] = screenProgram("", body.c_str(), h ? 3 : 2, 2, true, "copy with distances");
+        }
+        applied.program = ~0u;
+    }
+    const GLuint program = programs[half];
+    float proj[4][4];
+    copyRows(&proj[0], &g_gxState.proj, 4);
+    if (!program || proj[2][3] == 0.f) {
+        return false;
+    }
+    const float w = efb.width, h = efb.height;
+    const GLuint depths = depthTexture(efb);
+    bindCopyTarget(texture->texture.gl, texture->size.width, texture->size.height);
+    bindRaw(0, depths, GL_NEAREST);
+    const bool sameSize = rect.width == int(texture->size.width) && rect.height == int(texture->size.height);
+    bindRaw(1, efb.color, sameSize ? GL_NEAREST : GL_LINEAR);
+    // The depth is 1 - a + b / distance, with a and b of the projection
+    const float x = 0.5f / w, y = 0.5f / h;
+    const float values[3][4] = {{1.f / proj[2][3], (proj[2][2] - 1.f) / proj[2][3]}, {half ? x : 2 * x, half ? y : 0.f, half ? x : 0.f, half ? -y : 2 * y},
+                                {3 * x, 3 * y, 3 * x, -3 * y}};
+    fillScreen(program, texture->size.width, texture->size.height, rect.x / w, rect.y / h, (rect.x + rect.width) / w, (rect.y + rect.height) / h,
+               false, values, half ? sizeof(values) : 2 * sizeof(values[0]));
+    bindTarget();
+    return true;
+}
 }  // namespace aurora::gfx
 
 namespace vita {
 bool copyWhenUsed = false;
+bool waterTakesAll = false;
 bool manyPasses = false;
 bool traceSplit = false;
 namespace {
-void copyLater(bool now) {
+void copyLater(bool now, bool distances) {
     if (now && waitingCopy.texture) {
         const auto copy = std::exchange(waitingCopy, {});
-        aurora::gfx::copyInto(copy.texture, efb, efb.color, copy.rect, copy.kind, false);
+        sceneCopy = {copy.texture->texture.gl, distances && aurora::gfx::copyWithDistances(copy.texture, copy.rect)};
+        if (!sceneCopy.distances) aurora::gfx::copyInto(copy.texture, efb, efb.color, copy.rect, copy.kind, false);
         frameStats.copies++;
     }
     waitingCopy = {};

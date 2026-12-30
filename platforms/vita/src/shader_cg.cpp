@@ -121,6 +121,11 @@ struct Generator {
         return format("u[{}]", vs.get(kind, index, count) + offset);
     }
 
+    // Water shows what lies behind it at places that waves move. There the copy of the picture can have a figure that stands
+    // in front of the water. Its edges then seemed to run out into the water. The distance in the alpha of the copy tells.
+    bool behind() const { return sameLights & 8; }
+    int behindMap() const { return sameLights >> 4 & 7; }
+
     // --- Vertex stage ---
 
     bool has(GXAttr attr) const { return config.attrs[attr].attrType != GX_NONE; }
@@ -337,6 +342,7 @@ struct Generator {
                 vertex += format("  oFog = {0}.x * clip.w / ({0}.y * clip.w - clip.z * {0}.z) - {0}.w;\n", fog);
             }
         }
+        if (behind()) vertex += "  oFar = clip.w;\n";
         // GX has depths from -w to 0
         vertex += "  oPos = float4(clip.xy, 2.0 * clip.z + clip.w, clip.w);\n";
 
@@ -376,6 +382,7 @@ struct Generator {
             if (info.sampledTexCoords.test(i)) add(config.tcgs[i].type == GX_TG_MTX3x4 ? 3 : 2, format("Tex{}", i));
         }
         if (config.fogType != GX_FOG_NONE) add(1, "Fog");
+        if (behind()) add(1, "Far");
         return out;
     }
 
@@ -588,6 +595,9 @@ struct Generator {
         if (info.usedIndStages.any()) {
             out += "  float2 tcoord = float2(0.0, 0.0);\n";
         }
+        // As in copyLater, minus about 4 percent of the distance
+        if (behind()) out += "  float own = min(log2(iFar) * 0.1 - 0.5, 1.0) - 0.006;\n";
+        unsigned straight = 0;  // Coordinates at which the copy has been read without the waves
         absl::flat_hash_map<uint32_t, int> known;  // The same sample again
         uint64_t coordNow = 0;  // Where tcoord comes from
         std::array<uint64_t, 16> moved{};  // And the samples taken there
@@ -599,6 +609,7 @@ struct Generator {
             const bool hasBase = stage.texCoordId != GX_TEXCOORD_NULL && stage.texMapId != GX_TEXMAP_NULL;
             const int coord = underlying(stage.texCoordId), map = underlying(stage.texMapId);
             std::string uv;
+            bool movedHere = false;
             if (info.usedIndStages.any() && (indirect || wraps || stage.indTexAddPrev)) {
                 const uint64_t from = stage.indTexAddPrev ? 0 :
                     1 | uint64_t(coord & 255) << 8 | uint64_t(underlying(stage.indTexStage)) << 16 | uint64_t(underlying(stage.indTexFormat)) << 20 |
@@ -683,6 +694,7 @@ struct Generator {
                 continue;
             }
             samples[i] = format("s{}", i);
+            movedHere = !uv.empty();
             if (uv.empty()) {
                 const auto [it, isNew] = known.try_emplace(map | coord << 8, i);
                 if (!isNew) {
@@ -696,6 +708,14 @@ struct Generator {
                 }
             }
             out += format("  half4 s{} = tex2D(t{}, {});\n", i, map, uv);
+            if (behind() && movedHere && hasBase && map == behindMap()) {
+                if (!(straight & (1u << coord))) {
+                    straight |= 1u << coord;
+                    out += config.tcgs[coord].type == GX_TG_MTX3x4 ? format("  half4 straight{0} = tex2Dproj(t{1}, iTex{0});\n", coord, map)
+                                                                   : format("  half4 straight{0} = tex2D(t{1}, uv{0});\n", coord, map);
+                }
+                out += format("  s{0} = half4(float(s{0}.a) < own ? straight{1}.rgb : s{0}.rgb, 1.0);\n", i, coord);
+            }
         }
     }
 
@@ -1359,6 +1379,11 @@ const Program& lookUpProgram(const ShaderConfig& source, bool replaceAlpha, unsi
         slot->constants = generator.constants;
         slot->config = std::make_unique<ShaderConfig>(config);
         slot->replaceAlpha = replaceAlpha;
+        slot->options = sameLights;
+        for (uint32_t i = 0; i < config.tevStageCount; i++) {
+            const auto& s = config.tevStages[i];
+            if (s.indTexMtxId != GX_ITM_OFF && s.texCoordId != GX_TEXCOORD_NULL && usesTexture(s)) slot->movedMaps |= 1u << underlying(s.texMapId);
+        }
         if (options.trace) {
             const SceUID file = sceIoOpen(DATA_DIR "/sources.txt", SCE_O_WRONLY | SCE_O_CREAT | (slot->number == 1 ? SCE_O_TRUNC : SCE_O_APPEND), 0777);
             const auto text = format("==== {}\n{}----\n{}", slot->number, generator.glslVertex, generator.glslFragment);
@@ -1414,7 +1439,7 @@ const Program& findVariant(const Program& program, uint64_t known) {
     if (program.vertexHash) {
         auto made = std::make_unique<Program>();
         made->fragment = program.fragment;
-        Generator generator{*program.config, program.info, program.replaceAlpha, 0, program.layout, {made->vertex}, {made->fragment, program.fragmentSize}};
+        Generator generator{*program.config, program.info, program.replaceAlpha, program.options & ~7u, program.layout, {made->vertex}, {made->fragment, program.fragmentSize}};
         generator.constants = program.constants;
         generator.variant = true;
         generator.knownValues = known;

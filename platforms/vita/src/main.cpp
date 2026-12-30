@@ -1,7 +1,9 @@
 // Start of the game and its main loop, instead of src/m_Do/m_Do_main.cpp and src/dusk/main.cpp.
 #include "platform.hpp"
+#include "helpers/batch.hpp"
 #include "helpers/vita_jobs.h"
 #include "helpers/vita_settings.h"
+#include "helpers/vita_slide.h"
 
 #include "m_Do/m_Do_main.h"
 
@@ -47,6 +49,7 @@
 #include <aurora/gfx.h>
 #include <dolphin/gx/GXAurora.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -130,10 +133,15 @@ void readArguments(const char* path) {
         else if (name == "buffers") vita::mostFrameBuffers = number;
         else if (name == "fps") vita::options.fps = number;
         else if (name == "effects") vita::options.effects = number;
-        else if (name == "bloom") vita::options.bloom = number;
+        else if (name == "seconds") vita::options.seconds = number != 0;
+        else if (name == "bloom") {
+            vita::manyPasses = number == 3;
+            vita::options.bloom = std::min<int>(number, 2);
+        }
         else if (name == "shadows") vita::options.shadows = number;
         else if (name == "fast") vita::fastMode = number, vita::applyFast();
         else if (name == "showfps") vita::options.showFps = number != 0;
+        else if (name == "stick") vita::options.freeCamera = number != 0;
         else if (name == "language") vita::options.language = number;
         else if (name == "log") vita::logLevel(number);
         else if (name == "iso") isoPath = value;
@@ -250,52 +258,60 @@ private:
 void setEffects(uint32_t effects) {
     auto& game = dusk::getSettings().game;
     const float goal = effects & (vita::Occlusion | vita::OcclusionOnly) ? 1.0f : 0.0f;
-    vita::occlusion += std::clamp(goal - vita::occlusion, -1.0f / 16, 1.0f / 16);  // Comes and goes slowly
+    vita::occlusion += std::clamp(goal - vita::occlusion, -1.0f / 6, 1.0f / 16);  // Comes slowly, but goes when there is no time
     vita::occlusionOnly = effects & vita::OcclusionOnly;
     const int bloom = effects & vita::SoftBloom ? 2 : vita::options.bloom, shadows = vita::options.shadows;
     game.bloomMode.setValue(bloom == 0 ? dusk::BloomMode::Off : bloom == 1 ? dusk::BloomMode::Classic : dusk::BloomMode::Dusk);
     game.shadowResolutionMultiplier.setValue(shadows == 2 || (shadows == 0 && effects & vita::FineShadows) ? 2 : 1);
 }
 
-// Shows the effects where the GPU has enough time left. Each second it looks at the last one.
-// A picture has 33 ms, and the effects take up to 7 of them. Less than 5 ms: a black screen.
+// Shows the effects where the GPU has enough time left. It has 33 ms for a picture and starts before the last draws are
+// sent, so from about 27 ms after that on the pictures begin to queue up and come late. In a fight that takes a few
+// pictures only, so the effects go as soon as it gets tight, and come back after two calm seconds.
 class EffectChoice {
 public:
     uint32_t frame() {
-        const uint64_t now = vita::micros(), passed = now - start;
-        if (passed >= 1000000) {
-            const float rest = vita::gpuRest();
-            if (passed < 1500000 && rest > 0.0f) second(rest);
-            start = now;
+        const float rest = vita::gpuRest();  // 0 if the GPU has finished no picture since the last one
+        const char* stage = dComIfGp_getStartStageName();
+        if (strncmp(stage, lastStage, sizeof(lastStage) - 1) != 0) {
+            strncpy(lastStage, stage, sizeof(lastStage) - 1);
+            pause = 4;
+            waits = 0;
+            calm = tight = 0;
+        }
+        const uint64_t now = vita::micros();
+        const bool gap = now - last > 200000;  // Something was loaded
+        last = now;
+        if (gap) {
+            calm = tight = 0;
+        } else if (rest > 0.0f) {
+            picture(rest, now);
         }
         return on || vita::options.effects > 1 ? vita::Occlusion | vita::FineShadows : 0;
     }
 
 private:
-    void second(float rest) {
-        const char* stage = dComIfGp_getStartStageName();
-        if (strncmp(stage, lastStage, sizeof(lastStage) - 1) != 0) {
-            strncpy(lastStage, stage, sizeof(lastStage) - 1);
-            pause = 8;
-            waits = count = 0;
+    void picture(float rest, uint64_t now) {
+        average += (rest - average) / 8;
+        if (on) {
+            tight = rest > 25.0f ? tight + 1 : 0;
+            if (tight < 2) return;
+            // If they were there for a while, the next try may come soon
+            pause = now - since > 60000000 ? 4 : std::min(pause * 2, 64);
+            waits = now + pause * 1000000ull;
+        } else {
+            calm = rest < 18.0f && average < 15.0f ? calm + 1 : 0;
+            if (calm < 60 || now < waits) return;
         }
-        if (waits > 0) {
-            waits--;
-            return;
-        }
-        count = (on ? rest > 32.0f : rest > 5.0f && rest < 18.0f) ? count + (rest > 45.0f ? 2 : 1) : 0;
-        if (count < 2) return;
         on = !on;
-        count = 0;
-        if (!on) {
-            waits = pause;
-            pause = std::min(pause * 2, 64);
-        }
-        vita::log("effects %s, the GPU took %.1f ms after a picture was sent", on ? "on" : "off", rest);
+        since = now;
+        calm = tight = 0;
+        vita::log("effects %s, the GPU took %.1f ms after a picture was sent, before %.1f", on ? "on" : "off", rest, average);
     }
 
-    uint64_t start = 0;
-    int count = 0, waits = 0, pause = 8;
+    uint64_t last = 0, since = 0, waits = 0;
+    float average = 0.0f;
+    int calm = 0, tight = 0, pause = 4;
     bool on = false;
     char lastStage[9] = {};
 };
@@ -332,6 +348,8 @@ void mainLoop() {
             sceKernelDelayThread(500);
             timing = &dusk::game_clock::advance();
         }
+        const uint64_t pictureStart = vita::micros();
+        uint64_t stepsEnd = 0, gameEnd = 0;
         const uint32_t chosen = vita::options.effects ? choice.frame() : 0;
         setEffects(vita::testEffects >= 0 ? vita::testEffects : chosen);
         aurora_begin_frame();
@@ -367,12 +385,18 @@ void mainLoop() {
                 mDoAud_Execute();
                 dusk::game_clock::commit_sim_tick();
             }
+            stepsEnd = vita::micros();
             dusk::interp::begin_presentation(timing->interpolating ? dusk::game_clock::sample_interpolation_step() : 1.0f);
             fpcM_DrawIterater((fpcM_DrawIteraterFunc)fpcM_Draw);
             cAPIGph_Painter();
             dusk::interp::end_presentation();
+            gameEnd = vita::micros();
         }
         aurora_end_frame();
+        if (vita::options.seconds && vita::micros() - pictureStart > 45000) {
+            vita::log("long picture: %d steps %.1f ms, painting %.1f, end %.1f", timing->numSimTicks, (stepsEnd - pictureStart) / 1000.0,
+                      (gameEnd - stepsEnd) / 1000.0, (vita::micros() - gameEnd) / 1000.0);
+        }
         countPicture();
         if (fps == 0) {
             rate.frame(timing->numSimTicks, timing->interpolating);
@@ -441,12 +465,41 @@ void drawFps() {
     font->drawString_scale(12.0f, 22.0f, 14.0f, 16.0f, text, true);
 }
 
+extern std::atomic<bool> pagesMove;
+static enum class Slide { None, Wanted, Kept, Ready } slideState;
+static bool slideNext;
+
+void startSlide(bool next) {
+    slideState = Slide::Wanted;
+    slideNext = next;
+}
+
+bool slideHidesFade() { return slideState == Slide::Wanted || slideState == Slide::Kept; }
+bool slideWaits() { return slideState == Slide::Wanted; }
+bool sliding() { return slideState != Slide::None || pagesMove; }
+
+void slideReady() {
+    if (slideState == Slide::Kept) {
+        slideState = Slide::Ready;
+    }
+}
+
+void drawSlide() {
+    if (slideState == Slide::Wanted) {
+        vitaSlide(slideNext);
+        slideState = Slide::Kept;
+    } else if (slideState == Slide::Ready) {
+        vitaSlide(2);
+        slideState = Slide::None;
+    }
+}
+
 int pageLanguage() {
     return options.language >= 0 ? options.language : OSGetLanguage();
 }
 
 Settings settings() {
-    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows, options.showFps};
+    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows, options.showFps, options.freeCamera};
 }
 
 void change(const Settings& s) {
@@ -455,12 +508,14 @@ void change(const Settings& s) {
     options.bloom = s.bloom;
     options.shadows = s.shadows;
     options.showFps = s.showFps;
+    options.freeCamera = s.stick != 0;
+    dusk::getSettings().game.freeCamera.setValue(options.freeCamera);
 }
 
 void saveSettings() {
     char text[100];
     const Settings s = settings();
-    const int size = snprintf(text, sizeof(text), "effects=%d\nfps=%d\nbloom=%d\nshadows=%d\nshowfps=%d\n", s.effects, s.fps, s.bloom, s.shadows, s.showFps);
+    const int size = snprintf(text, sizeof(text), "effects=%d\nfps=%d\nbloom=%d\nshadows=%d\nshowfps=%d\nstick=%d\n", s.effects, s.fps, s.bloom, s.shadows, s.showFps, s.stick);
     const SceUID file = sceIoOpen(SETTINGS_FILE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (file < 0 || sceIoWrite(file, text, size) != size) {
         log("cannot write " SETTINGS_FILE);
@@ -484,6 +539,7 @@ int main(int argc, char* argv[]) {
     dusk::config::load_from_user_preferences();
     readArguments(SETTINGS_FILE);
     readArguments(DATA_DIR "/args.txt");
+    dusk::getSettings().game.freeCamera.setValue(vita::options.freeCamera);
     vita::initSystem();
 
     AuroraConfig config{};

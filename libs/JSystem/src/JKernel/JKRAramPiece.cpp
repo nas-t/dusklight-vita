@@ -87,6 +87,12 @@ BOOL JKRAramPiece::sync(JKRAMCommand* command, int is_non_blocking) {
 
 BOOL JKRAramPiece::orderSync(int direction, uintptr_t source, uintptr_t destination, u32 length,
                              JKRAramBlock* block) {
+#ifdef __vita__
+    if (direction == ARAM_DIR_ARAM_TO_MRAM) {  // Only a copy in memory, no other thread has to do it
+        memcpy((void*)destination, (const u8*)ARGetStorageAddress() + source, length);
+        return TRUE;
+    }
+#endif
     lock();
 
     JKRAMCommand* command =

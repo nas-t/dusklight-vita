@@ -848,7 +848,12 @@ void dCamera_c::updatePad() {
 
     #if TARGET_PC
     // If our custom action binding is triggered, and we're not already in first person, go into first person
-    if (dusk::getActionBindTrig(dusk::ActionBinds::FIRST_PERSON_CAMERA, mPadID) && mGear != -1) {
+    if (dusk::getActionBindTrig(dusk::ActionBinds::FIRST_PERSON_CAMERA, mPadID) && mGear != -1
+#ifdef __vita__
+        // Some places have no first person, as below
+        && mCamTypeData[mCurType].field_0x18[mCamTypeData[mCurType].field_0x18[mIsWolf][0] > 0 ? mIsWolf : 0][4] >= 0
+#endif
+    ) {
         setComStat(0x1000);
         mGear = 0;
     }
@@ -7054,6 +7059,11 @@ bool dCamera_c::subjectCamera(s32 param_0) {
         mCamParam.SetFlag(4);
     } else if (mCurMode == 4) {
         mGear = -1;
+#ifdef __vita__
+        if (dusk::getSettings().game.freeCamera) {  // The stick looks around then, see setBodyAngleToCamera
+            mCStickYState = 0;
+        } else
+#endif
         if (mPadInfo.mCStick.mLastPosY < -mCamSetup.mCStick.SwTHH()) {
             if (mCStickYState != -1 && mGear == -1) {
                 mGear = 0;
@@ -7726,6 +7736,9 @@ bool dCamera_c::freeCamera() {
         mCamParam.mManualMode = 1;
         camMovement = camMovement.normalize();
         camMovement.y *= dusk::getSettings().game.invertCameraYAxis ? 1.0f : -1.0f;
+#ifdef __vita__
+        camMovement.x = -camMovement.x;  // To the right looks to the right, as in most games
+#endif
         mCamParam.freeXAngle += camMovement.x * magnitude * dusk::getSettings().game.freeCameraXSensitivity * 5.0f;
         mCamParam.freeYAngle += camMovement.y * magnitude * dusk::getSettings().game.freeCameraYSensitivity * 5.0f;
     }

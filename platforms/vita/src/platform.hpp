@@ -19,8 +19,10 @@ struct Options {
     int effects = 1;  // 1: better effects where there is time left, instead of 60 pictures, 2: always, 0: never, see Effect
     int fps = 0;  // 30, 60 (pictures between the steps of the game) or 0: 60 where the Vita is fast enough
     int bloom = 1;  // 0 off, 1 as on the GameCube, 2 soft and four times as slow
+    bool seconds = false;  // Logs how long the GPU took, each second
     int shadows = 0;  // 0: fine ones belong to the effects, 1: never, 2: always
     bool showFps = false;  // In the corner of the picture
+    bool freeCamera = false;  // The right stick moves the camera around Link, SELECT looks through his eyes
     int language = -1;  // In the order of OSGetLanguage, -1: the one of the Vita
     int counts = 0;  // Seconds until counts.gcfn gets written, see pgo.cpp
     int record = 0;  // Seconds of sound to write to sound.raw, for tests
@@ -44,6 +46,8 @@ void describeFast(char* text, unsigned size);
 enum Effect : uint32_t { Occlusion = 1, SoftBloom = 2, FineShadows = 4, OcclusionOnly = 8 /* to look at it */ };
 extern int traceDraws, traceLimit, traceFrom, traceTo, traceStep;  // For trace=3
 extern int mostFrameBuffers;  // buffers=, to test with fewer
+extern bool manyPasses;  // bloom=3: the soft glow drawn like on the PC, to compare
+extern bool traceSplit;  // With trace=4: this picture gets a scene for each draw
 extern int testEffects;  // From play.txt, or -1
 void initSystem();       // Clocks, touch, power
 

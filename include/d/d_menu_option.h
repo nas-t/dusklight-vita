@@ -104,6 +104,9 @@ public:
     void showVitaPage(bool);
     void setVitaStrings();
     void vita_move();
+    void changePage();
+    void pageCheck();
+    bool isChanged();
 #endif
     void paneResize(u64);
     void initialize();
@@ -121,9 +124,12 @@ public:
     virtual ~dMenu_Option_c();
 
 #ifdef __vita__
-    bool mVitaPage;    // The second page, behind the button Z
-    u8 mVitaRow;
-    u8 mVitaValue[5];  // Effects, frame rate, bloom, shadows, display of the frame rate
+    static bool sVitaFirst;  // The next one opens with the second page
+    static bool sVitaNext;   // The collection comes from the right, after R
+    bool mVitaPage;    // The second page, behind the button Z or L and R
+    u8 mVitaRow;       // On the screen, which has room for five
+    u8 mVitaTop;       // What is in the first of them
+    u8 mVitaValue[6];  // See VitaSetting
     vita::Settings mVitaBefore;
 #endif
 

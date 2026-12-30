@@ -1,6 +1,7 @@
 // What Aurora does with SDL and WebGPU: frames, window, controller and sound.
 #include "platform.hpp"
 #include "render.hpp"
+#include "dusk/action_bindings.h"
 
 #include "dolphin/vi/vi_internal.hpp"
 #include "gx/fifo.hpp"
@@ -123,6 +124,18 @@ uint32_t picturesSent = 0, picturesDone = 0;  // Each used by one thread only
 void pictureDone(void*) {  // On the thread that shows the pictures, when the GPU has finished one
     const uint32_t rest = static_cast<uint32_t>(micros()) - sentAt[picturesDone++ % 4].load();
     addTime(Part::Rest, rest);
+    if (options.seconds) {
+        static uint64_t start = 0;
+        static uint32_t count = 0, longest = 0, sum = 0;
+        count++;
+        sum += rest;
+        longest = std::max(longest, rest);
+        if (const uint64_t now = micros(); now - start >= 1000000) {
+            log("second: %u pictures, rest %.1f, longest %.1f", unsigned(count), sum / 1000.0 / count, longest / 1000.0);
+            start = now;
+            count = longest = sum = 0;
+        }
+    }
     restTime.fetch_add(rest);
     restCount.fetch_add(1);
 }
@@ -166,6 +179,46 @@ void endFrameOnGl() {
         }
         traceDraws = 0;
     }
+    if (options.trace == 4 && traceSplit) {  // The picture after a very long one, draw by draw
+        traceSplit = false;
+        std::string all;
+        for (unsigned i = 0; i < vgl_scene_count; i++) {
+            const auto& e = vgl_scenes[i];
+            char text[100];
+            snprintf(text, sizeof(text), "scene %u: %ux%u draws %d, %.2f ms, program %u, %u indices, state %x\n", i, e.width, e.height, int(e.draws), e.us / 1000.0,
+                     e.tag >> 20, e.tag & 0xfffff, e.state);
+            all += text;
+        }
+        static int number = 0;
+        const std::string name = fmt::format(DATA_DIR "/scenes{}.txt", number++ % 8);
+        const SceUID file = sceIoOpen(name.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+        sceIoWrite(file, all.data(), all.size());
+        sceIoClose(file);
+        log("split picture %d", number - 1);
+        vgl_scene_count = 0;
+        return;
+    }
+    if (options.trace == 4) {  // Every picture that took long, with its passes
+        unsigned total = 0;
+        for (unsigned i = 0; i < vgl_scene_count; i++) total += vgl_scenes[i].us;
+        static int number = 0;
+        number++;
+        static int calm = 0;
+        if (total > 41000 && ++calm > 25) calm = 0, traceSplit = true;
+        if (total > 24000) {
+            std::string all;
+            for (unsigned i = 0; i < vgl_scene_count; i++) {
+                const auto& e = vgl_scenes[i];
+                char text[60];
+                snprintf(text, sizeof(text), " %ux%u:%d=%.1f", e.width, e.height, int(e.draws), e.us / 1000.0);
+                all += text;
+            }
+            log("picture %d: %.1f ms |%s", number, total / 1000.0, all.c_str());
+        }
+        vgl_scene_trace = 1;
+        vgl_scene_count = 0;
+        return;
+    }
     if (options.trace && ++frames % (options.trace == 2 ? 40 : 60) == 0) {
         std::string all;
         unsigned total = 0;
@@ -208,6 +261,7 @@ void initSystem() {
     scePowerSetGpuXbarClockFrequency(166);
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
     sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, SCE_TOUCH_SAMPLING_STATE_START);
 }
 }  // namespace vita
 
@@ -460,6 +514,43 @@ void remotePad(SceCtrlData& pad) {
     }
 }
 
+// Taps on the right half of the rear touchpad since the last call. The fingers that hold the Vita rest there or slide:
+// only a short touch in one place counts.
+int rearTaps() {
+    struct Touch {
+        uint64_t since;
+        int16_t x, y;
+        bool active, valid, seen;
+    };
+    static Touch touches[256];  // By number of the touch
+    static uint64_t last = 0;
+    SceTouchData samples[8];
+    const int count = sceTouchPeek(SCE_TOUCH_PORT_BACK, samples, std::size(samples));
+    if (count <= 0) return 0;
+    std::sort(samples, samples + count, [](const auto& a, const auto& b) { return a.timeStamp < b.timeStamp; });
+    int taps = 0;
+    for (int n = 0; n < count; n++) {
+        const SceTouchData& s = samples[n];
+        if (s.timeStamp <= last) continue;
+        last = s.timeStamp;
+        for (auto& t : touches) t.seen = false;
+        for (unsigned i = 0; i < std::min<unsigned>(s.reportNum, SCE_TOUCH_MAX_REPORT); i++) {
+            const SceTouchReport& r = s.report[i];
+            Touch& t = touches[r.id];
+            if (!t.active) t = {s.timeStamp, r.x, r.y, true, r.x >= 1920 / 2, false};
+            t.seen = true;
+            if (std::abs(r.x - t.x) > 150 || std::abs(r.y - t.y) > 150) t.valid = false;
+        }
+        for (auto& t : touches) {
+            if (t.active && !t.seen) {
+                t.active = false;
+                if (t.valid && s.timeStamp - t.since < 300'000) taps++;
+            }
+        }
+    }
+    return taps;
+}
+
 s8 stick(uint8_t value, bool flip) {
     const int v = value - 128;
     return static_cast<s8>(std::clamp(flip ? -v : v, -127, 127));
@@ -524,7 +615,7 @@ u32 PADRead(PADStatus* status) {
         u16 cube;
     } map[] = {
         {SCE_CTRL_CROSS, PAD_BUTTON_A},   {SCE_CTRL_CIRCLE, PAD_BUTTON_B},   {SCE_CTRL_SQUARE, PAD_BUTTON_X},
-        {SCE_CTRL_TRIANGLE, PAD_BUTTON_Y}, {SCE_CTRL_START, PAD_BUTTON_START}, {SCE_CTRL_SELECT, PAD_TRIGGER_Z},
+        {SCE_CTRL_TRIANGLE, PAD_BUTTON_Y}, {SCE_CTRL_START, PAD_BUTTON_START}, {SCE_CTRL_L3 /* only from play.txt */, PAD_TRIGGER_Z},
         {SCE_CTRL_UP, PAD_BUTTON_UP},     {SCE_CTRL_DOWN, PAD_BUTTON_DOWN},  {SCE_CTRL_LEFT, PAD_BUTTON_LEFT},
         {SCE_CTRL_RIGHT, PAD_BUTTON_RIGHT}, {SCE_CTRL_LTRIGGER, PAD_TRIGGER_L}, {SCE_CTRL_RTRIGGER, PAD_TRIGGER_R},
     };
@@ -532,7 +623,17 @@ u32 PADRead(PADStatus* status) {
     for (const auto& m : map) {
         if (pad.buttons & m.vita) out.button |= m.cube;
     }
-    // Touching the upper right corner is Z as well
+    // Z is a tap on the right half of the rear touchpad: pressed for one step of the game, then released for one
+    static int taps = 0;
+    static bool tapped = false;
+    taps = std::min(taps + rearTaps(), 2);
+    tapped = !tapped && taps > 0;
+    if (tapped) {
+        taps--;
+        out.button |= PAD_TRIGGER_Z;
+    }
+    dusk::setVirtualActionBind(dusk::ActionBinds::FIRST_PERSON_CAMERA, 0, pad.buttons & SCE_CTRL_SELECT, vita::options.freeCamera);
+    // Touching the upper right corner of the screen is Z as well
     SceTouchData touch{};
     if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) >= 0) {
         for (unsigned i = 0; i < touch.reportNum; i++) {

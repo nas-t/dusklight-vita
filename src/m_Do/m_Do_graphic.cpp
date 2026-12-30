@@ -61,6 +61,7 @@
 #ifdef __vita__
 #include "helpers/vita_jobs.h"
 #include "helpers/vita_settings.h"
+#include "helpers/vita_slide.h"
 void vitaDrawSky(bool sky);
 namespace vita {
 extern void (*skyWaits)();
@@ -77,6 +78,9 @@ static void drawWaitingSky() {
     j3dSys.setDrawModeOpaTexEdge();
 }
 void vitaOcclusion(uint32_t mode, float strength, float nearZ, float farZ, float scaleY);
+void vitaBloom(const float* values, bool screen);  // See BloomValues
+void vitaFocus(float blurX, float blurY, float start, bool inverse);
+namespace vita { extern bool manyPasses; }  // bloom=3: soft, drawn like on the PC, to compare
 #endif
 
 #include <aurora/lib/window.hpp>
@@ -1158,8 +1162,10 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
             GXSetTexCopySrc(x_orig, y_orig_pos, width, height);
             GXSetTexCopyDst(halfWidth, halfHeight, GX_TF_Z16, GX_TRUE);
 #ifdef __vita__
-            // Only the depth of field below uses this
-            if ((l_tevColor0.a > -255 || g_env_light.mDemoAttentionPoint != 0.0f) &&
+            // Only the depth of field below uses this, and vitaFocus not even that
+            const bool wholeFocus = !vita::manyPasses && x_orig == 0 && param_1->y_orig == 0 && param_1->width == FB_WIDTH && param_1->height == FB_HEIGHT &&
+                                    dusk::getSettings().game.depthOfFieldMode.getValue() == dusk::DepthOfFieldMode::Dusk;
+            if (!wholeFocus && (l_tevColor0.a > -255 || g_env_light.mDemoAttentionPoint != 0.0f) &&
                 dusk::getSettings().game.depthOfFieldMode.getValue() != dusk::DepthOfFieldMode::Off)
 #endif
             GXCopyTex(zBufferTex, GX_FALSE);
@@ -1212,6 +1218,13 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
             if (!(l_tevColor0.a > -255 && sp8 == 1))
                 return;
 
+#ifdef __vita__
+            if (wholeFocus) {
+                GXLoadTexObj(mDoGph_gInf_c::getFrameBufferTexObj(), GX_TEXMAP0);
+                vitaFocus(0.003f * mDoGph_gInf_c::getInvScale(), 0.003f, l_tevColor0.a / 255.0f, g_env_light.mDemoAttentionPoint < 0.0f);
+                return;
+            }
+#endif
             TGXTexObj blurTex;
             if (dusk::getSettings().game.depthOfFieldMode.getValue() == dusk::DepthOfFieldMode::Dusk)
             {
@@ -1601,6 +1614,25 @@ void mDoGph_gInf_c::bloom_c::draw2() {
         divQuad(0);
     }
 
+#ifdef __vita__
+    if (enabled && !vita::manyPasses) {  // The same values as below, with fewer passes
+        const auto cut = [](float value) { return static_cast<s16>(value) / 255.0f; };
+        const float blurScale = mBlureSize * ((448.0f / height) / 6400.0f);
+        float values[12] = {mPoint / 255.0f, blurScale * getInvScale(), blurScale,
+                            cut(255.0f * powf(mBlureRatio * 16 / 255.0f, 1.0f / 5) / 8)};
+        for (int i = 0; i < 4; i++) {
+            values[4 + i] = cut(255.0f * powf(0.25f * dusk::getSettings().game.bloomMultiplier.getValue(), 1.0f / (i + 2)));
+        }
+        const u8 color[] = {mBlendColor.r, mBlendColor.g, mBlendColor.b, mBlendColor.a};
+        for (int i = 0; i < 4; i++) values[8 + i] = color[i] / 255.0f;
+        GXLoadTexObj(getFrameBufferTexObj(), GX_TEXMAP0);
+        vitaBloom(values, mMode == 1);
+        GXSetTevSwapModeTable(GX_TEV_SWAP1, GX_CH_RED, GX_CH_RED, GX_CH_RED, GX_CH_ALPHA);
+        GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
+        GXSetNumTevStages(1);
+        return;
+    }
+#endif
     if (enabled) {
         GXCreateFrameBuffer(divRects[2].x + divRects[2].w, divRects[1].y + divRects[1].h);
         GXSetViewportRender(0.0f, 0.0f, width, height, 0.0f, 1.0f); // use oversized viewport to make the math easier
@@ -2931,6 +2963,7 @@ int mDoGph_Painter() {
 #ifdef __vita__
     ortho.setPort();
     vita::drawFps();
+    vita::drawSlide();
 #endif
 
     mDoGph_gInf_c::endRender();

@@ -144,7 +144,8 @@ dMeter_drawOptionHIO_c::dMeter_drawOptionHIO_c() {
     mWindowPosY = 0.0f;
     mWindowScale = 1.0f;
 
-    for (int i = 0; i < 4; i++) {
+    // The game left out the last two, which its options do not show. The page "PS Vita" does
+    for (int i = 0; i < 6; i++) {
         mOptionTypeBGPosX[i] = 0.0f;
         mOptionTypeBGPosY[i] = 0.0f;
     }

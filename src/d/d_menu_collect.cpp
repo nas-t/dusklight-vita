@@ -34,6 +34,8 @@
 #include "d/d_pane_class.h"
 #include "d/d_select_cursor.h"
 #include "dusk/version.hpp"
+#include "helpers/vita_buttons.h"
+#include "helpers/vita_slide.h"
 #include "m_Do/m_Do_graphic.h"
 #include "m_Do/m_Do_mtx.h"
 
@@ -327,6 +329,9 @@ void dMenu_Collect2D_c::_create() {
     mpBlackTex = JKR_NEW J2DPicture(image);
     mpBlackTex->setBlackWhite(JUtility::TColor(0, 0, 0, 0), JUtility::TColor(0, 0, 0, 255));
     mpBlackTex->setAlpha(0);
+#ifdef __vita__
+    mpShoulders = JKR_NEW J2DPicture(vita::buttons::shoulders());
+#endif
     mpDrawCursor = JKR_NEW dSelect_cursor_c(2, 1.0f, NULL);
     mpString = JKR_NEW dMsgString_c();
     mpSaveScrn = NULL;
@@ -363,6 +368,9 @@ void dMenu_Collect2D_c::_delete() {
     mpDraw2DTop = NULL;
     JKR_DELETE(mpBlackTex);
     mpBlackTex = NULL;
+#ifdef __vita__
+    JKR_DELETE(mpShoulders);
+#endif
     JKR_DELETE(mpDrawCursor);
     mpDrawCursor = NULL;
     JKR_DELETE(mpString);
@@ -1917,6 +1925,16 @@ void dMenu_Collect2D_c::wait_init() {
 }
 
 void dMenu_Collect2D_c::wait_proc() {
+#ifdef __vita__
+    // In a circle: collection, options, PS Vita. R goes on, L goes back
+    if (!mDoCPd_c::getTrigL(PAD_1) != !mDoCPd_c::getTrigR(PAD_1) && mDoGph_gInf_c::getFader()->mStatus == 1 && !vita::sliding()) {
+        dMenu_Option_c::sVitaFirst = mDoCPd_c::getTrigL(PAD_1) != 0;
+        mSubWindowOpenCheck = 2;
+        Z2GetAudioMgr()->seStart(Z2SE_SY_MENU_CHANGE_WINDOW, NULL, 0, 0, 1.0f, 1.0f, -1.0f, -1.0f, 0);
+        dMeter2Info_set2DVibrationM();
+        return;
+    }
+#endif
 #if TARGET_PC
     if (pointerWait()) {
         return;
@@ -2539,6 +2557,9 @@ void dMenu_Collect2D_c::_draw() {
         mpString->drawOutFontLocal(textBox0, -1.0f);
     }
     mpDrawCursor->draw();
+#ifdef __vita__
+    mpShoulders->draw(mDoGph_gInf_c::getMinXF() + mDoGph_gInf_c::getWidthF() * 0.68f, 28.0f, 34.0f, 34.0f, false, false, false);
+#endif
 }
 
 void dMenu_Collect2D_c::drawTop() {

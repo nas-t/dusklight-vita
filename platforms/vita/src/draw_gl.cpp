@@ -14,6 +14,7 @@
 #include "gx/texture.hpp"
 #include <chrono>
 #include <psp2/io/fcntl.h>
+#include <psp2/kernel/processmgr.h>
 #include <fmt/format.h>
 
 #include <arm_neon.h>
@@ -970,7 +971,7 @@ void drawNow(const void* vertices, const uint16_t* indices, uint32_t count, cons
     frameStats.draws++;
     applyViewport();
     if (options.trace) {
-        if (options.trace == 2) vglTraceSplit();
+        if (options.trace == 2 || traceSplit) vglTraceSplit();
         if (options.trace == 3) {
             if (frame % 300 == 0) noteUniforms(count);
             if (target == &efb && ++traceDraws > traceLimit) return;
@@ -1265,12 +1266,20 @@ const Program& blitProgram(int kind) {
 }
 
 void fillScreen(GLuint program, uint32_t width, uint32_t height, float left, float top, float right, float bottom, bool multiply = false,
-                const void* uniforms = nullptr, int uniformSize = 0) {
+                const void* uniforms = nullptr, int uniformSize = 0, float x = 0.f, GLenum source = GL_ONE, GLenum destination = GL_ZERO, bool clip = false) {
     useProgram(program);
-    glDisable(GL_SCISSOR_TEST);
+    applied.scissor[2] = -2;
+    if (clip) {
+        setScissor(scissor.x, scissor.y, scissor.width, scissor.height);
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+    }
     if (multiply) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_ZERO, GL_SRC_COLOR);
+    } else if (destination != GL_ZERO) {
+        glEnable(GL_BLEND);
+        glBlendFunc(source, destination);
     } else {
         glDisable(GL_BLEND);
     }
@@ -1289,7 +1298,7 @@ void fillScreen(GLuint program, uint32_t width, uint32_t height, float left, flo
     auto* indices = reinterpret_cast<uint16_t*>(chunkAlloc(indexChunk, 12));
     static const uint16_t order[] = {0, 1, 2, 2, 1, 3};
     memcpy(indices, order, sizeof(order));
-    vglDirectViewport(width * 0.5f, width * 0.5f, height * 0.5f, height * -0.5f, 0.5f, 0.5f);
+    vglDirectViewport(width * 0.5f + x, width * 0.5f, height * 0.5f, height * -0.5f, 0.5f, 0.5f);
     vglDrawProgramDirect(program, vertices, indices, 6, nullptr, 0, uniforms, uniformSize);
 }
 
@@ -1484,6 +1493,125 @@ void drawOcclusion(bool only, float strength, float nearZ, float farZ, float sca
     frameStats.copies += 2;
 }
 
+// --- Glow of bright places -----------------------------------------------------------------------------------------
+// The same as mDoGph_gInf_c::bloom_c::draw2. That one keeps all sizes in one frame buffer and copies them out one by one,
+// 21 passes. Here each size is a frame buffer of its own that the next pass reads, 11 small ones.
+
+// The game's copy of the picture, as texture 0. As long as nothing else needs it, the picture itself will do
+static GLuint pictureCopy() {
+    static ShaderInfo first;
+    first.sampledTextures.set(0);
+    resolve_sampled_textures(first);
+    const auto& texture = g_gxState.textures[0].ref;
+    if (!texture || !texture->texture.gl) {
+        return 0;
+    }
+    return texture == waitingCopy.texture ? efb.color : texture->texture.gl->id;
+}
+
+static std::string circleOf8() {
+    std::string body = "  float3 sum = tex2D(t0, uv + f[0].xy).rgb;\n";
+    for (int i = 1; i < 8; i++) body += fmt::format("  sum += tex2D(t0, uv + f[{}].{}).rgb;\n", i / 2, i % 2 ? "zw" : "xy");
+    return body + "  result = float4(sum * f[4].x, 1.0);\n";
+}
+
+static void circleOf8(float (&circle)[5][4], float x, float y, float brightness) {
+    for (int i = 0; i < 8; i++) {
+        circle[i / 2][i % 2 * 2] = x * std::cos(i * 0.785398163f);
+        circle[i / 2][i % 2 * 2 + 1] = y * std::sin(i * 0.785398163f);
+    }
+    circle[4][0] = brightness;
+}
+
+// What lies far behind the target of a fight, or away from what a scene shows, is out of focus. As in drawDepth2 of
+// m_Do_graphic.cpp, but with 3 small passes instead of 10, and it looks at the depth of every pixel instead of every fourth.
+void drawFocus(float blurX, float blurY, float start, bool inverse) {
+    static GLuint soften, show;
+    static Target levels[3];  // 1/4 to 1/16
+    flushDraws();
+    if (target != &efb) {
+        return;
+    }
+    if (!levels[0].framebuffer) {
+        soften = screenProgram("", circleOf8().c_str(), 5, 1, false, "focus blur");
+        show = screenProgram("",
+            "  float z = floor(saturate(depth(uv)) * 65535.99);\n"
+            "  float alpha = saturate((max(z - 65280.0, 0.0) / 255.0 + f[0].x) * 4.0);\n"
+            "  result = float4(tex2D(t1, uv).rgb, abs(f[0].y - alpha));\n", 1, 2, true, "focus");
+        applied.program = ~0u;
+        for (int i = 0; i < 3; i++) makeTarget(levels[i], efb.width >> (i + 2), efb.height >> (i + 2), 0);
+    }
+    const GLuint picture = pictureCopy();
+    if (!soften || !show || !picture) {
+        return;
+    }
+    float circle[5][4] = {};
+    circleOf8(circle, blurX, blurY, 1.f / 8);
+    for (int i = 0; i < 3; i++) {
+        glBindFramebuffer(GL_FRAMEBUFFER, levels[i].framebuffer);
+        bindRaw(0, i ? levels[i - 1].color : picture, GL_LINEAR);
+        fillScreen(soften, levels[i].width, levels[i].height, 0.f, 0.f, 1.f, 1.f, false, circle, sizeof(circle));
+    }
+    const GLuint depth = depthTexture(efb);
+    bindTarget();
+    bindRaw(0, depth, GL_NEAREST);
+    bindRaw(1, levels[2].color, GL_LINEAR);
+    const float values[4] = {start, inverse ? 1.f : 0.f};
+    fillScreen(show, efb.width, efb.height, 0.f, 0.f, 1.f, 1.f, false, values, sizeof(values), 0.f, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, true);
+    frameStats.copies += 3;
+}
+
+void drawBloom(const BloomValues& v) {
+    static GLuint bright, soften, add;
+    static Target half, copy, levels[5];  // 1/2, and 1/4 to 1/64
+    flushDraws();
+    if (target != &efb) {
+        return;
+    }
+    if (!half.framebuffer) {
+        bright = screenProgram("",
+            "  float4 c = tex2D(t0, uv);\n"
+            "  float level = saturate(c.r * 0.25 + c.g * 0.25 + c.b * 0.5 - f[0].x);\n"
+            "  result = float4(c.rgb * level, 1.0);\n", 1, 1, false, "bloom bright");
+        soften = screenProgram("", circleOf8().c_str(), 5, 1, false, "bloom blur");
+        add = screenProgram("", "  result = float4(tex2D(t0, uv).rgb * f[0].rgb, f[0].a);\n", 1, 1, false, "bloom add");
+        applied.program = ~0u;
+        makeTarget(half, efb.width / 2, efb.height / 2, 0);
+        makeTarget(copy, efb.width / 4, efb.height / 4, 0);
+        for (int i = 0; i < 5; i++) makeTarget(levels[i], std::max(efb.width >> (i + 2), 1u), std::max(efb.height >> (i + 2), 1u), 0);
+    }
+    if (!bright || !soften || !add) {
+        return;
+    }
+    const GLuint picture = pictureCopy();
+    if (!picture) {
+        return;
+    }
+    const auto pass = [&](const Target& to, GLuint from, GLuint program, const void* uniforms, int size) {
+        glBindFramebuffer(GL_FRAMEBUFFER, to.framebuffer);
+        bindRaw(0, from, GL_LINEAR);
+        fillScreen(program, to.width, to.height, 0.f, 0.f, 1.f, 1.f, false, uniforms, size);
+    };
+    const float point[4] = {v.point};
+    pass(half, picture, bright, point, sizeof(point));
+    glBindFramebuffer(GL_FRAMEBUFFER, copy.framebuffer);
+    bindRaw(0, half.color, GL_LINEAR);
+    blit(GX_TF_RGBA8, copy.width, copy.height, 0.f, 0.f, 1.f, 1.f);
+    float circle[5][4] = {};
+    circleOf8(circle, v.blurX, v.blurY, v.brightness);
+    for (int i = 0; i < 5; i++) pass(levels[i], i ? levels[i - 1].color : copy.color, soften, circle, sizeof(circle));
+    for (int i = 4; i > 0; i--) {
+        const float part[4] = {1.f, 1.f, 1.f, v.parts[i - 1]};
+        glBindFramebuffer(GL_FRAMEBUFFER, levels[i - 1].framebuffer);
+        bindRaw(0, levels[i].color, GL_LINEAR);
+        fillScreen(add, levels[i - 1].width, levels[i - 1].height, 0.f, 0.f, 1.f, 1.f, false, part, sizeof(part), 0.f, GL_SRC_ALPHA, GL_ONE);
+    }
+    bindTarget();
+    bindRaw(0, levels[0].color, GL_LINEAR);
+    fillScreen(add, efb.width, efb.height, 0.f, 0.f, 1.f, 1.f, false, v.color, sizeof(v.color), 0.f, v.screen ? GL_ONE_MINUS_DST_COLOR : GL_ONE, GL_SRC_ALPHA, true);
+    frameStats.copies += 11;
+}
+
 void noMoreDepths() {
     if (frame - depthsWanted > 60 || !depthsWanted) {  // Not if the last pictures had something like the item that turns
         noDepths = 1;
@@ -1600,6 +1728,67 @@ void drawCopies(GXVtxFmt fmt, uint32_t vertexCount, const uint8_t* vertices, con
     drawNow(ownVertices, reinterpret_cast<uint16_t*>(ownIndices), indicesCount, ownCopies, copyCount);
 }
 
+// --- Pages of a menu that push each other aside --------------------------------------------------------------------
+
+std::atomic<bool> pagesMove{false};
+static struct {
+    Target old;
+    bool keep = false, ready = false;
+    float side = 0.f;  // Where the new page comes from
+    float time = 0.f;  // From 0 to 1
+    uint32_t since = 0;
+    uint64_t last = 0;
+} pages;
+
+void slide(int what) {
+    if (what == 2) {
+        pages.ready = true;
+        return;
+    }
+    pages.keep = pagesMove = true;
+    pages.ready = false;
+    pages.side = what ? 1.f : -1.f;
+    pages.time = 0.f;
+    pages.since = frame;
+}
+
+static void keepPage() {
+    if (!pages.old.framebuffer) {
+        makeTarget(pages.old, efb.width, efb.height, 0);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, pages.old.framebuffer);
+    bindRaw(0, efb.color, GL_NEAREST);
+    blit(GX_TF_RGBA8, efb.width, efb.height, 0.f, 0.f, 1.f, 1.f);
+    pages.keep = false;
+}
+
+// Into the picture for the display
+static void drawPages() {
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (pages.ready) {
+        constexpr float Seconds = 0.27f;
+        // A picture that took long must not make the pages jump
+        pages.time += pages.time > 0.f ? std::min((now - pages.last) / 1000000.f, 0.04f) / Seconds : 0.06f;
+    } else if (frame - pages.since > 120) {
+        pages.time = 1.f;  // Something else has happened
+    }
+    pages.last = now;
+    const float rest = 1.f - std::min(pages.time, 1.f);
+    const float x = std::round(960.f * (1.f - rest * rest * rest));
+    const GLuint program = blitProgram(GX_TF_RGBA8).id;
+    if (x < 960.f && pages.old.framebuffer) {
+        bindRaw(0, pages.old.color, GL_LINEAR);
+        fillScreen(program, 960, 544, 0.f, 0.f, 1.f, 1.f, false, nullptr, 0, -x * pages.side);
+    }
+    if (x > 0.f) {
+        bindRaw(0, efb.color, GL_LINEAR);
+        fillScreen(program, 960, 544, 0.f, 0.f, 1.f, 1.f, false, nullptr, 0, (960.f - x) * pages.side);
+    }
+    if (rest <= 0.f) {
+        pagesMove = false;
+    }
+}
+
 void initRenderer() {
     initShaders();
     makeTarget(efb, options.width, options.height, 0);
@@ -1612,7 +1801,7 @@ void initRenderer() {
 
 void beginFrame() {
     target = &efb;
-    efbIsDisplay = vglUseDisplayBuffer(efb.framebuffer);  // Saves a pass
+    efbIsDisplay = !pagesMove && vglUseDisplayBuffer(efb.framebuffer);  // Saves a pass
     if (finishShaders()) {
         applied.program = ~0u;
         current.program = nullptr;
@@ -1634,7 +1823,14 @@ void endFrame() {
     }
     {
         Timed time(Part::EndBlit);
-        if (!efbIsDisplay) {
+        const bool first = pages.keep;  // This one is still the old page
+        if (first) {
+            keepPage();
+        }
+        if (!efbIsDisplay && pagesMove && !first) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            drawPages();
+        } else if (!efbIsDisplay) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, efb.color);
@@ -1742,6 +1938,8 @@ static void copyInto(const TextureHandle& texture, const Target& from, GLuint so
 
 namespace vita {
 bool copyWhenUsed = false;
+bool manyPasses = false;
+bool traceSplit = false;
 namespace {
 void copyLater(bool now) {
     if (now && waitingCopy.texture) {

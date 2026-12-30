@@ -39,6 +39,9 @@ public:
 
     void load();
     void save();
+#ifdef __vita__
+    bool saveLater();
+#endif
     void tick();
     void clearAll();
     void clearOne(const char* key);

@@ -16,7 +16,7 @@ alignas(64) const uint8_t data[] = {
 #embed "buttons.bin"
 };
 
-enum Symbol { Disc, Cross, Circle, Square, Triangle, Select, Nothing, Start, Stick, TextCross, TextCircle, TextSquare, TextTriangle, TextSelect, TextStick, TextBurst };
+enum Symbol { Disc, Cross, Circle, Square, Triangle, Rear, Nothing, Start, Stick, TextCross, TextCircle, TextSquare, TextTriangle, TextRear, TextStick, TextBurst, Shoulders };
 struct Name {
     const char* name;
     Symbol symbol;
@@ -32,7 +32,7 @@ constexpr Name names[] = {
     {"tt_zelda_button_b_text.bti", Circle},
     {"tt_zelda_button_x_text.bti", Square},
     {"tt_zelda_button_y_text.bti", Triangle},
-    {"im_zelda_button_z_base.bti", Select},
+    {"im_zelda_button_z_base.bti", Rear},
     {"im_zelda_button_z_text.bti", Nothing},
     {"tt_start_00.bti", Start},
     {"c_stick_anim_otah.10.bti", Stick},
@@ -41,7 +41,7 @@ constexpr Name names[] = {
     {"font_01.bti", TextCircle},
     {"font_02.bti", TextSquare},
     {"font_03.bti", TextTriangle},
-    {"font_06.bti", TextSelect},
+    {"font_06.bti", TextRear},
     {"font_09.bti", TextStick},
     {"font_12.bti", TextBurst},
 };
@@ -49,7 +49,7 @@ constexpr Name names[] = {
 const uint8_t* start(Symbol symbol) {
     uint32_t offset;
     memcpy(&offset, data + symbol * 4, 4);
-    return data + 64 + offset;
+    return data + 128 + offset;
 }
 
 bool dark(JUtility::TColor a, JUtility::TColor b) {
@@ -57,7 +57,16 @@ bool dark(JUtility::TColor a, JUtility::TColor b) {
 }
 }  // namespace
 
+bool zIsShoulders = false;
+
+const ResTIMG* shoulders() {
+    return reinterpret_cast<const ResTIMG*>(start(Shoulders));
+}
+
 const ResTIMG* find(const char* name) {
+    if (zIsShoulders && strcmp(name, "im_zelda_button_z_base.bti") == 0) {
+        return shoulders();
+    }
     for (const Name& n : names) {
         if (strcmp(n.name, name) == 0) {
             return reinterpret_cast<const ResTIMG*>(start(n.symbol));
@@ -94,7 +103,7 @@ bool draw(J2DPictureEx* picture, float (*matrix)[3][4]) {
         size = w == h ? w : size * 1.08f;
     } else if (p == start(Start)) {
         size = std::max(w, h) * 1.35f;
-    } else if (p != start(Select) && p != start(Stick)) {
+    } else if (p != start(Rear) && p != start(Stick) && p != start(Shoulders)) {
         size = std::max(w, h) * 1.15f;
     }
 

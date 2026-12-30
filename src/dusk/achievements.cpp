@@ -25,6 +25,13 @@
 #include <filesystem>
 #include <algorithm>
 
+#ifdef __vita__
+#include <atomic>
+#include <psp2/io/fcntl.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#endif
+
 namespace dusk {
 
 using json = nlohmann::json;
@@ -1242,6 +1249,60 @@ void AchievementSystem::save() {
     } catch (const std::exception&) {}
 }
 
+#ifdef __vita__
+// Each defeated enemy counts, and writing the file took 30 to 800 ms in the middle of the fight: another thread does it, and
+// not more often than every 10 seconds
+bool AchievementSystem::saveLater() {
+    struct Saved {
+        std::string key;
+        int progress;
+        bool unlocked;
+        json extra;
+    };
+    static std::vector<Saved> saved;
+    static std::string path;
+    static std::atomic<bool> busy{false};
+    static uint64_t last = 0;
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (busy.load() || (last && now - last < 10000000)) {
+        return false;
+    }
+    last = now;
+    path = (dusk::ConfigPath / ACHIEVEMENTS_FILENAME).string();
+    saved.clear();
+    for (const auto& e : m_entries) {
+        saved.push_back({e.achievement.key, int(e.achievement.progress), e.achievement.unlocked, e.extra});
+    }
+    busy = true;
+    const SceUID thread = sceKernelCreateThread("achievements", [](SceSize, void*) -> int {
+        {
+            json j = json::object();
+            for (auto& e : saved) {
+                json entry = {{"progress", e.progress}, {"unlocked", e.unlocked}};
+                if (!e.extra.is_null()) {
+                    entry["extra"] = std::move(e.extra);
+                }
+                j[e.key] = std::move(entry);
+            }
+            const std::string text = j.dump(2);
+            const SceUID file = sceIoOpen(path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+            if (file >= 0) {
+                sceIoWrite(file, text.data(), text.size());
+                sceIoClose(file);
+            }
+        }
+        busy = false;
+        return sceKernelExitDeleteThread(0);
+    }, 185, 128 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+    if (thread < 0) {
+        busy = false;
+        return false;
+    }
+    sceKernelStartThread(thread, 0, nullptr);
+    return true;
+}
+#endif
+
 void AchievementSystem::clearAll() {
     m_entries = makeEntries();
     save();
@@ -1319,10 +1380,16 @@ void AchievementSystem::tick() {
         processEntry(e);
     }
     m_signals.clear();
+#ifdef __vita__
+    if (m_dirty && saveLater()) {
+        m_dirty = false;
+    }
+#else
     if (m_dirty) {
         save();
         m_dirty = false;
     }
+#endif
 }
 
 } // namespace dusk

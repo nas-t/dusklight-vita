@@ -7,6 +7,8 @@ class J2DPictureEx;
 namespace vita::buttons {
 // The symbol for this texture of the game, or nullptr
 const ResTIMG* find(const char* name);
+const ResTIMG* shoulders();  // L and R
+extern bool zIsShoulders;    // While a screen gets loaded that has them in the place of Z
 bool is(const ResTIMG* image);
 
 // Draws a picture of a screen whose texture is one of the symbols: square, and in the colors of the symbol.

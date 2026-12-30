@@ -246,8 +246,19 @@ void handle_aurora(ByteReader& reader) noexcept {
     float values[4];
     for (auto& value : values) value = reader.read<f32>();
     vita::drawOcclusion(only, values[0], values[1], values[2], values[3]);
+  } else if (subCmd == 0x00f8) {
+    float values[3];
+    for (auto& value : values) value = reader.read<f32>();
+    vita::drawFocus(values[0], values[1], values[2], reader.read<u8>() != 0);
+  } else if (subCmd == 0x00f7) {
+    vita::BloomValues values;
+    for (float* value = &values.point; value != values.color + 4; value++) *value = reader.read<f32>();
+    values.screen = reader.read<u8>() != 0;
+    vita::drawBloom(values);
   } else if (subCmd == 0x00f5) {
     vita::noMoreDepths();
+  } else if (subCmd == 0x00f6) {
+    vita::slide(reader.read<u8>());
   } else if (subCmd == 0x00f4) {
     vita::mapPicture(reader.read<u8>() != 0);
   } else if (subCmd == 0x00f1) {

@@ -197,6 +197,9 @@ public:
 #if TARGET_PC
     f32 mBackAlpha = 0.0f;
 #endif
+#ifdef __vita__
+    J2DPicture* mpShoulders;  // They change to the options
+#endif
 };
 
 class dMenu_Collect3D_c {

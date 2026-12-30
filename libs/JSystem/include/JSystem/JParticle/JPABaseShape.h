@@ -11,6 +11,7 @@ struct ParticleDrawCtx {
     bool useClr0;   // prm color in GX_VA_CLR0
     bool useClr1;   // env color in GX_VA_CLR1
     float age;
+    const void* info;  // JPAResource::BatchInfo
     Mtx texMtx;
     GXColor clr0;
     GXColor clr1;

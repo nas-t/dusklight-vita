@@ -315,8 +315,57 @@ static u32* tsPtr;
 
 static u32 tsArea;
 
+#ifdef __vita__
+// The ARAM is memory like any other here. The way of the console asks another thread for each KB, twice handed over: Link's
+// animations are read in the middle of a fight, and one took up to 40 ms.
+static u32 decompressYaz0(const u8* src, const u8* srcEnd, u8* dst, u32 dstLength) {
+    if (memcmp(src, "Yaz0", 4) != 0) {
+        return 0;
+    }
+    const u32 length = std::min<u32>(JKRDecompExpandSize((u8*)src), dstLength);
+    u8* out = dst;
+    u8* const end = dst + length;
+    src += 16;
+    while (out < end && src < srcEnd) {
+        u32 code = *src++;
+        for (int bit = 0; bit < 8 && out < end; bit++, code <<= 1) {
+            if (code & 0x80) {
+                *out++ = *src++;
+                continue;
+            }
+            const u32 distance = ((src[0] & 0x0f) << 8 | src[1]) + 1;
+            u32 count = src[0] >> 4;
+            src += 2;
+            count = count ? count + 2 : *src++ + 0x12;
+            count = std::min<u32>(count, end - out);
+            const u8* from = out - distance;
+            if (from < dst) {  // Damaged data
+                return out - dst;
+            }
+            if (distance >= count) {
+                memcpy(out, from, count);
+                out += count;
+            } else {
+                while (count--) *out++ = *from++;
+            }
+        }
+    }
+    return out - dst;
+}
+#endif
+
 static int JKRDecompressFromAramToMainRam(u32 src, void* dst, u32 srcLength, u32 dstLength,
                                           u32 offset, u32* resourceSize) {
+#ifdef __vita__
+    if (offset == 0) {
+        const u8* from = (const u8*)ARGetStorageAddress() + src;
+        const u32 size = decompressYaz0(from, srcLength ? from + srcLength : (const u8*)ARGetStorageAddress() + ARGetSize(), (u8*)dst, dstLength);
+        if (resourceSize != NULL) {
+            *resourceSize = size;
+        }
+        return 0;
+    }
+#endif
     BOOL interrupts = OSDisableInterrupts();
     if (s_is_decompress_mutex_initialized == false) {
         OSInitMutex(&decompMutex);

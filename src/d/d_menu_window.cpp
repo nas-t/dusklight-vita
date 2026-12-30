@@ -23,11 +23,18 @@
 #include "d/d_meter_map.h"
 #include "d/d_msg_object.h"
 #include "f_op/f_op_msg_mng.h"
+#include "helpers/vita_slide.h"
 #include "f_op/f_op_overlap_mng.h"
 #include "m_Do/m_Do_controller_pad.h"
 
 #if TARGET_PC
 #include "dusk/interp/frame_interpolation.h"
+#endif
+
+#ifdef __vita__
+#define DUSK_VITA_SLIDE(steps, fade) (vita::slideHidesFade() ? (steps) : (fade))
+#else
+#define DUSK_VITA_SLIDE(steps, fade) (fade)
 #endif
 
 class dDlst_MENU_CAPTURE_c : public dDlst_base_c {
@@ -431,6 +438,11 @@ void dMw_c::collect_close_init(u8) {
         }
     }
 
+#ifdef __vita__
+    if (mpMenuCollect->getSubWindowOpenCheck() == 2) {
+        vita::startSlide(!dMenu_Option_c::sVitaFirst);
+    }
+#endif
     dMw_fade_out();
 }
 
@@ -475,6 +487,9 @@ void dMw_c::collect_option_open_init(u8) {
 void dMw_c::collect_option_move_init(u8) {}
 
 void dMw_c::collect_option_close_init(u8) {
+#ifdef __vita__
+    vita::startSlide(dMenu_Option_c::sVitaNext);
+#endif
     dMw_fade_out();
 }
 
@@ -1474,12 +1489,12 @@ bool dMw_c::isPauseReady() {
 }
 
 void dMw_c::dMw_fade_out() {
-    mDoGph_gInf_c::startFadeOut(13);
+    mDoGph_gInf_c::startFadeOut(DUSK_VITA_SLIDE(1, 13));
     mDoGph_gInf_c::setFadeColor(static_cast<JUtility::TColor&>(g_blackColor));
 }
 
 void dMw_c::dMw_fade_in() {
-    mDoGph_gInf_c::startFadeIn(13);
+    mDoGph_gInf_c::startFadeIn(DUSK_VITA_SLIDE(2, 13));
     mDoGph_gInf_c::setFadeColor(static_cast<JUtility::TColor&>(g_blackColor));
 }
 

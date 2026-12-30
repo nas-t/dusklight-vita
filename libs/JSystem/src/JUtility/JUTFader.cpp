@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #endif
+#include "helpers/vita_slide.h"
 
 JUTFader::JUTFader(int x, int y, int width, int height, JUtility::TColor pColor)
     : mColor(pColor), mBox(x, y, x + width, y + height) {
@@ -31,6 +32,11 @@ void JUTFader::advance() {
     if (mStatus == Wait) {
         return;
     }
+#ifdef __vita__
+    if (mStatus == FadeOut && vita::slideWaits()) {
+        return;
+    }
+#endif
 
     switch (mStatus) {
     case None:
@@ -48,6 +54,9 @@ void JUTFader::advance() {
 
         if (mTimer >= mDuration) {
             mStatus = Wait;
+#ifdef __vita__
+            vita::slideReady();
+#endif
         }
 
         break;
@@ -77,6 +86,11 @@ void JUTFader::control() {
 }
 
 void JUTFader::draw() {
+#ifdef __vita__
+    if (vita::slideHidesFade()) {
+        return;
+    }
+#endif
 #if TARGET_PC
     JUtility::TColor color = mColor;
     if (dusk::game_clock::g_frameTiming.separatePresentation && mDuration != 0 &&

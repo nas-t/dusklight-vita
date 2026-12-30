@@ -132,6 +132,25 @@ BOOL daAlink_c::setBodyAngleToCamera() {
             sp8 = mBodyAngle.x;
         }
 
+#ifdef __vita__
+        // With the free camera the right stick looks around here, too: up is up, as in most games
+        if (dusk::getSettings().game.freeCamera && checkAimInputContext()) {
+            const f32 value = mDoCPd_c::getSubStickValue(PAD_1);
+            f32 speed = 512.0f * value;
+            if (checkWolfEyeUp()) {
+                speed *= 0.6f;
+            }
+            if (dComIfGp_checkPlayerStatus0(0, 0x200000)) {
+                speed /= dComIfGp_getCameraZoomScale(field_0x317c);
+            }
+            shape_angle.y = shape_angle.y - speed * mDoCPd_c::getSubStickX3D(PAD_1);
+            sp8 = sp8 - speed * mDoCPd_c::getSubStickY(PAD_1);
+            if (checkNotItemSinkLimit() && sp8 > 0 && sp8 > mBodyAngle.x) {
+                sp8 = mBodyAngle.x;
+            }
+        }
+#endif
+
 #if TARGET_PC
         if ((dusk::getSettings().game.enableGyroAim ||
              dusk::getSettings().game.enableMouseAim) &&

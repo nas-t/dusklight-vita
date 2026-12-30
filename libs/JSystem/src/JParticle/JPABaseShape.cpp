@@ -520,7 +520,7 @@ void vitaWriteStream(const void* data, u32 size);
 
 static void emit_batch_quad(JPAEmitterWorkData* work, const ParticleDrawCtx* ctx,
                             const Mtx posMtx) {
-    const JPAResource::BatchInfo& info = work->mpRes->mBatchInfo;
+    const JPAResource::BatchInfo& info = *static_cast<const JPAResource::BatchInfo*>(ctx->info);
 
 #ifdef __vita__
     // The same as below, written as a whole

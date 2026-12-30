@@ -485,6 +485,24 @@ void vitaOcclusion(uint32_t mode, float strength, float nearZ, float farZ, float
     }
 }
 
+void vitaFocus(float blurX, float blurY, float start, bool inverse) {
+    aurora::gx::fifo::write_u8(GX_AURORA);
+    aurora::gx::fifo::write_u16(0x00f8);
+    for (float value : {blurX, blurY, start}) {
+        aurora::gx::fifo::write_f32(value);
+    }
+    aurora::gx::fifo::write_u8(inverse);
+}
+
+void vitaBloom(const float* values, bool screen) {
+    aurora::gx::fifo::write_u8(GX_AURORA);
+    aurora::gx::fifo::write_u16(0x00f7);
+    for (int i = 0; i < 12; i++) {
+        aurora::gx::fifo::write_f32(values[i]);
+    }
+    aurora::gx::fifo::write_u8(screen);
+}
+
 void vitaNoMoreDepths() {
     aurora::gx::fifo::write_u8(GX_AURORA);
     aurora::gx::fifo::write_u16(0x00f5);
@@ -494,6 +512,12 @@ void vitaMapPicture(bool keep) {
     aurora::gx::fifo::write_u8(GX_AURORA);
     aurora::gx::fifo::write_u16(0x00f4);
     aurora::gx::fifo::write_u8(keep);
+}
+
+void vitaSlide(uint8_t what) {
+    aurora::gx::fifo::write_u8(GX_AURORA);
+    aurora::gx::fifo::write_u16(0x00f6);
+    aurora::gx::fifo::write_u8(what);
 }
 
 void vitaDrawSky(bool sky) {

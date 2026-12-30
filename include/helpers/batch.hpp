@@ -52,6 +52,7 @@ bool vitaDrawLeaves(const batch::LeafTemplate& tpl);
 
 // Keeps the picture that the current frame buffer has now, or fills the frame buffer with the kept one (the map)
 void vitaMapPicture(bool keep);
+void vitaSlide(unsigned char what);  // See vita_slide.h. 0, 1: keep this picture, 2: move
 // What follows in this picture most likely has no depth test, so the depths need not be loaded
 void vitaNoMoreDepths();
 

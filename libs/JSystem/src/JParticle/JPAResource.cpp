@@ -132,6 +132,59 @@ void JPAResource::initBatchInfo() {
     mBatchInfo.twoUvs = mBatchInfo.hasPtclTexMtx && pEts != nullptr;
     mBatchInfo.supported = true;
 }
+
+#ifdef __vita__
+// Sparks and dust are often particles of particles, hundreds of them with a draw for each
+void JPAResource::initChildBatchInfo() {
+    BatchInfo& info = mChildBatchInfo;
+    info = {};
+    if (pCsp == nullptr) {
+        return;
+    }
+
+    bool hasDrawFunc = false;
+    for (int i = 0; i < mpDrawParticleChildFuncListNum; i++) {
+        DrawParticleFunc func = mpDrawParticleChildFuncList[i];
+        if (func == JPADrawBillboard || func == JPADrawRotBillboard ||
+            func == JPADrawYBillboard || func == JPADrawRotYBillboard ||
+            func == JPADrawDirection || func == JPADrawRotDirection || func == JPADrawRotation ||
+            func == JPADrawDBillboard)
+        {
+            hasDrawFunc = true;
+        } else if (func == JPARegistPrmAlphaEnv) {
+            info.hasPtclColor = true;
+        } else if (func != JPADrawParticleCallBack) {
+            return;
+        }
+    }
+    if (!hasDrawFunc) {
+        return;
+    }
+
+    // Same math as setCTev
+    const int base_plane_type = (pCsp->getType() == 3 || pCsp->getType() == 7) ? pCsp->getBasePlaneType() : 0;
+    const s8* pos = reinterpret_cast<const s8*>(jpa_pos) + 0x30 + base_plane_type * 0x6C;
+    const s8* crd = reinterpret_cast<const s8*>(jpa_crd);
+    info.vtxCount = pCsp->getType() == 4 || pCsp->getType() == 8 ? 8 : 4;
+    for (int i = 0; i < info.vtxCount; i++) {
+        const int posIdx = i < 4 ? i : 72 + (i - 4);
+        for (int k = 0; k < 3; k++) info.vtxPos[i][k] = pos[posIdx * 3 + k];
+        for (int k = 0; k < 2; k++) info.vtxUv[i][k] = crd[(i & 3) * 2 + k];
+    }
+    info.more = info.supported = true;
+}
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpmf-conversions"
+// Most callbacks only move the particles, and draw() is the empty one
+static bool draws_itself(JPAParticleCallBack* callBack) {
+    using Draw = void (*)(JPAParticleCallBack*, JPABaseEmitter*, JPABaseParticle*);
+    return callBack != nullptr && (Draw)(callBack->*&JPAParticleCallBack::draw) != (Draw)&JPAParticleCallBack::draw;
+}
+#pragma GCC diagnostic pop
+#else
+static bool draws_itself(JPAParticleCallBack* callBack) { return callBack != nullptr; }
+#endif
 #endif
 
 void JPAResource::init(JKRHeap* heap) {
@@ -781,6 +834,9 @@ void JPAResource::init(JKRHeap* heap) {
 
 #if TARGET_PC
     initBatchInfo();
+#ifdef __vita__
+    initChildBatchInfo();
+#endif
 #endif
 }
 
@@ -894,16 +950,17 @@ static void batch_set_tev_op(GXTevStageID stage) {
     GXSetTevAlphaOp(stage, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
 }
 
-static void batch_setup_tev(JPAEmitterWorkData* work, bool useClr1) {
+static void batch_setup_tev(JPAEmitterWorkData* work, bool useClr1, bool child = false) {
     JPABaseShape* shape = work->mpRes->getBsp();
-    JPAExTexShape* ets = work->mpRes->getEts();
+    JPAExTexShape* ets = child ? nullptr : work->mpRes->getEts();
+    const GXTexMapID texMap = child ? GX_TEXMAP1 : GX_TEXMAP0;
     bool useIndirect = ets != nullptr && ets->isUseIndirect();
 
     // JPAEmitterManager::draw configures both channels to pass vertex color through
     GXSetNumChans(useClr1 ? 2 : 1);
 
     const GXTevAlphaArg* alphaArg = shape->getTevAlphaArg();
-    GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+    GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, texMap, GX_COLOR0A0);
     GXSetTevAlphaIn(GX_TEVSTAGE0, to_vtx_alpha_arg(alphaArg[0]), to_vtx_alpha_arg(alphaArg[1]),
                     to_vtx_alpha_arg(alphaArg[2]), to_vtx_alpha_arg(alphaArg[3]));
     batch_set_tev_op(GX_TEVSTAGE0);
@@ -924,7 +981,7 @@ static void batch_setup_tev(JPAEmitterWorkData* work, bool useClr1) {
         break;
     case 3: // lerp(C1, C0, TEXC) = C0 * TEXC (stage 0) + C1 * (1 - TEXC) (stage 1)
         GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_RASC, GX_CC_TEXC, GX_CC_ZERO);
-        GXSetTevOrder(nextStage, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR1A1);
+        GXSetTevOrder(nextStage, GX_TEXCOORD0, texMap, GX_COLOR1A1);
         GXSetTevColorIn(nextStage, GX_CC_RASC, GX_CC_ZERO, GX_CC_TEXC, GX_CC_CPREV);
         GXSetTevAlphaIn(nextStage, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
         batch_set_tev_op(nextStage);
@@ -938,7 +995,7 @@ static void batch_setup_tev(JPAEmitterWorkData* work, bool useClr1) {
         break;
     case 4: // TEXC * C0 + C1: C0 * TEXC (stage 0), + C1 (stage 1)
         GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_RASC, GX_CC_TEXC, GX_CC_ZERO);
-        GXSetTevOrder(nextStage, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR1A1);
+        GXSetTevOrder(nextStage, GX_TEXCOORD0, texMap, GX_COLOR1A1);
         GXSetTevColorIn(nextStage, GX_CC_CPREV, GX_CC_ZERO, GX_CC_ZERO, GX_CC_RASC);
         GXSetTevAlphaIn(nextStage, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
         batch_set_tev_op(nextStage);
@@ -996,7 +1053,7 @@ static void batch_setup_vtx_desc(bool useClr0, bool useClr1, bool twoUvs) {
     GXSetVtxAttrFmt(GX_VTXFMT1, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
 }
 
-static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool changedTexMtx) {
+static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool changedTexMtx, bool child = false) {
     GXClearVtxDesc();
     GXSetVtxDesc(GX_VA_POS, GX_INDEX8);
     GXSetVtxDesc(GX_VA_TEX0, GX_INDEX8);
@@ -1013,7 +1070,11 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
     if (changedTev) {
         GXSetNumChans(0);
         work->mpRes->getBsp()->setGX(work);
-        work->mpRes->setPTev();
+        if (child) {
+            work->mpRes->setCTev(work);
+        } else {
+            work->mpRes->setPTev();
+        }
     }
 }
 
@@ -1029,8 +1090,11 @@ static void batch_by_texture(JPAEmitterWorkData* work, ParticleDrawCtx* ctx) {
     JPAResource* res = work->mpRes;
     const JPABaseShape* shape = res->getBsp();
     const GXBlendFactor src = shape->getBlendSrc();
-    const bool anyOrder = shape->getBlendMode() == GX_BM_BLEND && shape->getBlendDst() == GX_BL_ONE &&
-                          (src == GX_BL_SRCALPHA || src == GX_BL_ONE) && !shape->getZUpd();
+    const bool adds = shape->getBlendMode() == GX_BM_BLEND && shape->getBlendDst() == GX_BL_ONE &&
+                      (src == GX_BL_SRCALPHA || src == GX_BL_ONE) && !shape->getZUpd();
+    // Each particle got its texture at random and keeps it, like the splinters of a defeated enemy: up to 250 draws. They
+    // have no order by depth, so this one is as good, and it stays the same from picture to picture.
+    const bool anyOrder = adds || shape->getTexAnmType() == 4;
     const bool fwdAhead = shape->isDrawFwdAhead();
     auto& list = work->mpEmtr->mAlivePtclBase;
     JPANode<JPABaseParticle>* const end = list.getEnd();
@@ -1080,7 +1144,7 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
 
     JPAResource* res = work->mpRes;
     const JPAResource::BatchInfo& info = res->mBatchInfo;
-    if (!info.supported || work->mPrjType != 0 || work->mpEmtr->mpPtclCallBack != nullptr) {
+    if (!info.supported || work->mPrjType != 0 || draws_itself(work->mpEmtr->mpPtclCallBack)) {
         return false;
     }
 
@@ -1111,6 +1175,7 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
 
     ParticleDrawCtx ctx{};
     ctx.batch = true;
+    ctx.info = &info;
     ctx.useTexMtx = info.hasPtclTexMtx;
     ctx.twoUvs = info.twoUvs;
     ctx.useClr0 = useClr0;
@@ -1141,6 +1206,46 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
     GXEnd();
 
     batch_restore_gx(work, useClr0, info.hasPtclTexMtx);
+    return true;
+}
+#endif
+
+#ifdef __vita__
+static bool draw_child_batch(JPAEmitterWorkData* work) {
+    JPAResource* res = work->mpRes;
+    const JPAResource::BatchInfo& info = res->mChildBatchInfo;
+    auto& list = work->mpEmtr->mAlivePtclChld;
+    if (!info.supported || vita::fastMode == 0 || list.getNum() < 2 || draws_itself(work->mpEmtr->mpPtclCallBack)) {
+        return false;
+    }
+
+    ParticleDrawCtx ctx{};
+    ctx.batch = true;
+    ctx.info = &info;
+    if (info.hasPtclColor) {
+        const u32 colorSel = res->getBsp()->getTevColorArgSel();
+        if (colorSel >= 6) {
+            return false;
+        }
+        ctx.useClr0 = true;
+        ctx.useClr1 = colorSel == 3 || colorSel == 4;
+        batch_setup_tev(work, ctx.useClr1, true);
+    }
+    batch_setup_vtx_desc(ctx.useClr0, ctx.useClr1, false);
+
+    const bool fwdAhead = res->getBsp()->isDrawFwdAhead();
+    GXBegin(GX_QUADS, GX_VTXFMT1, GX_AUTO);
+    for (auto* node = fwdAhead ? list.getLast() : list.getFirst(); node != list.getEnd(); node = fwdAhead ? node->getPrev() : node->getNext()) {
+        work->mpCurNode = node;
+        JPABaseParticle scratch;
+        JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx.age);
+        for (int i = res->mpDrawParticleChildFuncListNum - 1; i >= 0; i--) {
+            (*res->mpDrawParticleChildFuncList[i])(work, particle, &ctx);
+        }
+    }
+    GXEnd();
+
+    batch_restore_gx(work, ctx.useClr0, false, true);
     return true;
 }
 #endif
@@ -1262,6 +1367,15 @@ void JPAResource::drawC(JPAEmitterWorkData* work) {
         (*mpDrawEmitterChildFuncList[i])(work);
     }
 
+#ifdef __vita__
+    if (draw_child_batch(work)) {
+        GXSetMisc(GX_MT_XF_FLUSH, 0);
+        if (work->mpEmtr->mpEmtrCallBack != nullptr) {
+            work->mpEmtr->mpEmtrCallBack->drawAfter(work->mpEmtr);
+        }
+        return;
+    }
+#endif
 #if TARGET_PC
     ParticleDrawCtx ctx{}; // immediate mode
 #endif

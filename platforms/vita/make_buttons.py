@@ -53,7 +53,7 @@ class Drawing:
         a, b = self.at((-w, -h), (w, h))
         self.paint(color, lambda d: d.rounded_rectangle([*a, *b], h * self.n / 2, 255))
 
-    def text(self, color, text, width, height, bold=0.1, y=0.0):
+    def text(self, color, text, width, height, bold=0.1, y=0.0, x=0.0):
         """As large as fits into width and height"""
         font = ImageFont.load_default(200)
         stroke = round(200 * bold)
@@ -64,7 +64,7 @@ class Drawing:
         if im.width * h < im.height * w * 0.8:  # Letters may get up to a quarter wider, no more
             w = round(im.width * h / im.height / 0.8)
         im = im.resize((w, h), Image.LANCZOS)
-        place = ((self.n - w) // 2, round((self.n - h) / 2 + y * self.n / 2))
+        place = (round((self.n - w) / 2 + x * self.n / 2), round((self.n - h) / 2 + y * self.n / 2))
         self.color.paste(color, place, im)
         self.alpha.paste(255, place, im)
 
@@ -95,6 +95,25 @@ class Drawing:
         self.pill(RIM, 0.95, 0.39)
         self.pill(DARK, 0.88, 0.32)
         self.text(WHITE, text, width, 0.2, 0.05)
+
+    def rear(self):
+        """The rear touchpad, of which the right half counts"""
+        self.panel(EDGE, -0.99, -0.55, 0.99, 0.55, 0.24)
+        self.panel(RIM, -0.95, -0.51, 0.95, 0.51, 0.21)
+        self.panel(DARK, -0.87, -0.43, 0.87, 0.43, 0.14)
+        self.panel((44, 104, 196), 0, -0.43, 0.87, 0.43, 0.14)
+        self.text(WHITE, "TOUCH", 0.78, 0.23, 0.05)
+
+    def shoulders(self):
+        for x, letter in (-0.5, "L"), (0.5, "R"):
+            self.panel(EDGE, x - 0.48, -0.42, x + 0.48, 0.42, 0.2)
+            self.panel(RIM, x - 0.44, -0.38, x + 0.44, 0.38, 0.17)
+            self.panel(DARK, x - 0.36, -0.3, x + 0.36, 0.3, 0.1)
+            self.text(WHITE, letter, 0.17, 0.21, 0.06, x=x)
+
+    def panel(self, color, x0, y0, x1, y1, r):
+        a, b = self.at((x0, y0), (x1, y1))
+        self.paint(color, lambda d: d.rounded_rectangle([*a, *b], r * self.n / 2, 255))
 
     def burst(self):
         points = [(r * math.cos(k * math.pi / 12), r * math.sin(k * math.pi / 12)) for k in range(24) for r in [0.99 if k % 2 else 0.76]]
@@ -140,7 +159,7 @@ PICTURES = [
     draw(32, D.round),
     draw(32, D.square),
     draw(32, D.triangle),
-    draw(64, lambda d: d.label("SELECT", 0.76)),
+    draw(64, D.rear),
     draw(8),
     draw(48, lambda d: d.text(WHITE, "START", 0.9, 0.3, 0.06)),
     draw(64, D.stick, lambda d: d.text(WHITE, "R", 0.26, 0.34, 0.08)),
@@ -148,9 +167,10 @@ PICTURES = [
     draw(48, D.disc, lambda d: d.round(0.42, 0.17)),
     draw(48, D.disc, lambda d: d.square(0.36, 0.17)),
     draw(48, D.disc, lambda d: d.triangle(0.5, 0.17, 0.1)),
-    draw(48, lambda d: d.label("SEL", 0.5)),
+    draw(48, D.rear),
     draw(48, D.stick, lambda d: d.text(WHITE, "R", 0.26, 0.34, 0.08)),
     draw(48, D.burst, lambda d: d.cross(0.3, 0.16)),
+    draw(64, D.shoulders),
 ]
 
 
@@ -172,10 +192,10 @@ if __name__ == "__main__":
         assert len(f) % 32 == 0
         table.append(offset)
         offset += len(f)
-    head = struct.pack("<16I", *table)
+    head = struct.pack("<32I", *table, *[0] * (32 - len(table)))
     (Path(__file__).parent / "src/buttons.bin").write_bytes(head + b"".join(files))
     if len(sys.argv) > 1:
-        sheet = Image.new("RGB", (8 * 140, 280), (96, 110, 84))
+        sheet = Image.new("RGB", (8 * 140, 420), (96, 110, 84))
         for i, p in enumerate(PICTURES):
             big = p.resize((128, 128), Image.BICUBIC)
             sheet.paste(big, (i % 8 * 140 + 4, i // 8 * 140 + 4), big)

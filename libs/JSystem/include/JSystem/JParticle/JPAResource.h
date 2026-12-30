@@ -101,8 +101,10 @@ public:
         bool more;          // that, or directional billboards: from DuskOnVita, patch 109
     };
     BatchInfo mBatchInfo;
+    BatchInfo mChildBatchInfo;  // Only on the Vita
 
     void initBatchInfo();
+    void initChildBatchInfo();
 #endif
 };
 

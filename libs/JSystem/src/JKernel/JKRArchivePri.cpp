@@ -353,6 +353,9 @@ void JKRArchive::buildIndexToPathMap(u32 dirIndex, const std::string& currentPat
 }
 
 bool JKRArchive::getOverlayPath(SDIFileEntry* entry, std::string& path) const {
+#ifdef __vita__
+    return false;  // No mods here, and looking for each picture of the display took several ms
+#endif
     if (entry == nullptr || !buildArcOverlaysPath()) {
         return false;
     }

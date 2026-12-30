@@ -21,7 +21,8 @@ struct Slot {
     std::atomic<bool> busy{false};
 };
 Slot sSlots[GroupCount][kSlots];
-SceUID sWork = -1, sGameThread = -1;
+SceUID sWork = -1, sGameThread = -1, sWorker = -1;
+constexpr int kPriority = 165, kUrgent = 155;
 std::atomic<bool> sSleeping{false};
 
 bool runOne(Group group) {
@@ -67,9 +68,8 @@ void start() {
     }
     sWork = sceKernelCreateSema("jobs", 0, 0, 0x7fffffff, nullptr);
     // Below the graphics thread and the sound, in the time they leave
-    const SceUID thread = sceKernelCreateThread("jobs", worker, 165, 64 * 1024, 0,
-                                                SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2, nullptr);
-    sceKernelStartThread(thread, 0, nullptr);
+    sWorker = sceKernelCreateThread("jobs", worker, kPriority, 64 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+    sceKernelStartThread(sWorker, 0, nullptr);
 }
 }  // namespace
 
@@ -116,9 +116,16 @@ void finish(Group group) {
     }
     while (runOne(group)) {
     }
+    if (!pending(group)) {
+        return;
+    }
+    // The other thread is in the middle of it. If the graphics thread took the CPU from it, that could last a whole picture
+    // and more, in fights up to 40 ms: now the job goes first.
+    sceKernelChangeThreadPriority(sWorker, kUrgent);
     while (pending(group)) {
         sceKernelDelayThread(30);
     }
+    sceKernelChangeThreadPriority(sWorker, kPriority);
 }
 
 void waitAll() {

@@ -6,6 +6,7 @@
 
 #include <vitaGL.h>
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <list>
@@ -113,9 +114,19 @@ extern int frameBuffers;  // How many there are
 bool dropSpare();         // Deletes one that waits for another use
 void setSky(bool on);  // See vitaDrawSky
 void mapPicture(bool keep);  // See vitaMapPicture
+void slide(int what);  // The picture that gets shown next stays, 0: until 2, and then leaves to the right, 1: to the left
+extern std::atomic<bool> pagesMove;
 void noMoreDepths();  // See vitaNoMoreDepths
 // Darkens corners and what lies close to something else, from the depths so far. For an ordinary perspective
 void drawOcclusion(bool only, float strength, float nearZ, float farZ, float scaleY);
+void drawFocus(float blurX, float blurY, float start, bool inverse);  // With the picture as texture 0
+struct BloomValues {
+    float point, blurX, blurY, brightness;
+    float parts[4];  // Of the next smaller size that gets added
+    float color[4];
+    bool screen;
+};
+void drawBloom(const BloomValues& values);  // With the picture as texture 0
 void initRenderer();
 void beginFrame();
 extern bool copyWhenUsed;  // Applies to the next copy of the picture

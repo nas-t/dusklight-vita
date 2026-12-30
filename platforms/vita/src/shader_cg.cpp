@@ -1024,8 +1024,7 @@ std::vector<uint8_t> compile(GLenum type, uint64_t hash, const std::string& sour
         Log.error("the compiler refuses a shader: {}\n{}", message, source);
         return data;
     }
-    data.resize(5 + size);  // vitaGL has 5 bytes before it: no matrices, no blocks
-    memcpy(data.data() + 5, program, size);
+    data.assign(static_cast<uint8_t*>(program), static_cast<uint8_t*>(program) + size);
     free(program);
     const SceUID file = options.vsc == 2 ? -1 : sceIoOpen(SHADER_FILE, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0777);
     if (file >= 0) {

@@ -27,9 +27,6 @@
 #include <cmath>
 #include <cstring>
 
-extern "C" unsigned int vgl_scene_tag, vgl_scene_state;
-extern "C" void vglTraceSplit(void);
-extern "C" void scene_reset(void);
 
 namespace aurora::gfx {
 void convertLater();
@@ -732,8 +729,7 @@ void needDepths() {
         depthNotLoaded = false;
         noDepths = 0;
         depthsWanted = frame;
-        vglSetNextStoreLoadMode(efb.framebuffer, GL_TRUE, GL_TRUE);
-        vglSplitScene();
+        vglSetFramebufferStoreLoadMode(efb.framebuffer, GL_TRUE, GL_TRUE);  // Ends the scene
         frameStats.copies++;
     }
 }
@@ -973,14 +969,14 @@ void drawNow(const void* vertices, const uint16_t* indices, uint32_t count, cons
     frameStats.draws++;
     applyViewport();
     if (options.trace) {
-        if (options.trace == 2 || traceSplit) vglTraceSplit();
+        if (options.trace == 2 || traceSplit) glFlush();  // A scene for each draw
         if (options.trace == 3) {
             if (frame % 300 == 0) noteUniforms(count);
             if (target == &efb && ++traceDraws > traceLimit) return;
         }
-        scene_reset();
-        vgl_scene_tag = (current.id == current.program->id ? 0 : 1 << 19) | current.program->number << 20 | count;
-        vgl_scene_state = applied.mask << 28 | (applied.blend & 0xfffff) | (applied.depth & 1) << 24 | (applied.depth >> 8 & 1) << 25;
+        const uint32_t tag = (current.id == current.program->id ? 0 : 1 << 19) | current.program->number << 20 | count;
+        const uint32_t state = applied.mask << 28 | (applied.blend & 0xfffff) | (applied.depth & 1) << 24 | (applied.depth >> 8 & 1) << 25;
+        vglTagScene(uint64_t(state) << 32 | tag);
     }
     vglDrawProgramDirectInstanced(current.id, vertices, indices, count, copies, copyCount, vertexUniforms,
                                   vertexUniformSize * 16, fragmentUniforms, fragmentUniformSize * 16);
@@ -1219,6 +1215,8 @@ void makeTarget(Target& t, uint32_t width, uint32_t height, GLuint color) {
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         Log.error("frame buffer {}x{} is not complete", width, height);
     }
+    // Small ones are drawn in fewer passes, and each pass that is allowed for costs memory
+    if (width < 600) vglSetFramebufferScenesNum(t.framebuffer, 4);
     // Only the picture itself goes on after an interruption and needs its old depths
     if (&t != &efb) {
         vglSetFramebufferStoreLoadMode(t.framebuffer, GL_FALSE, GL_FALSE);

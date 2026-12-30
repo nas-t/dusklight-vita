@@ -8,11 +8,12 @@ TITLE_ID = "DUSKLIGHT"
 LIBS = """vitaGL mathneon SceCommonDialog_stub SceGxm_stub SceDisplay_stub
  SceAppMgr_stub SceCtrl_stub SceTouch_stub SceMotion_stub ScePower_stub SceKernelDmacMgr_stub SceSysmodule_stub SceAudio_stub SceRtc_stub
  SceAppUtil_stub SceLibKernel_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceKernelModulemgr_stub z stdc++ m c gcov""".split()
-VITAGL_FLAGS = ["NO_SPLASHSCREEN=1", "HAVE_UNFLIPPED_FBOS=1", "STORE_DEPTH_STENCIL=1", "LOG_ERRORS=1", "SINGLE_THREADED_GC=1"]
+VITAGL_FLAGS = ["NO_SPLASHSCREEN=1", "HAVE_UNFLIPPED_FBOS=1", "STORE_DEPTH_STENCIL=1", "LOG_ERRORS=1", "SINGLE_THREADED_GC=1", "HAVE_TIMING=1",
+                "NO_RUNTIME_COMPILER=1"]  # The game has all its shaders as GXPs, and vita-shaderc for the rest
 
 
 def vitagl(b):
-    """Our copy of vitaGL2, built with the flags of this port."""
+    """vitaGL2, built with the flags of this port."""
     sys.path.insert(0, str(b.VITAGL / "tools"))
     import os
     os.environ["VITASDK"] = str(b.SDK)

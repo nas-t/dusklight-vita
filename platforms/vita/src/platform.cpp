@@ -50,14 +50,6 @@ uint32_t g_sdlCustomEventsStart;
 char g_gameName[4];
 }  // namespace aurora
 
-extern "C" unsigned int vgl_backend_us[6], vgl_backend_calls[6];
-extern "C" int vgl_scene_trace;
-extern "C" unsigned int vgl_scene_count;
-extern "C" struct vgl_scene_entry {
-    unsigned short width, height;
-    unsigned int draws, us, tag, state;
-} vgl_scenes[512];
-
 namespace vita {
 bool detailTimes = false;
 Options options;
@@ -101,9 +93,10 @@ void report() {
     }
     n = 0;
     static const char* calls[] = {"begin", "end", "vertex uniforms", "fragment uniforms", "draw", "finish"};
-    for (int i = 0; i < 6; i++) {
-        n += snprintf(line + n, sizeof(line) - n, " %s %.1f ms (%u)", calls[i], vgl_backend_us[i] / 1000.0 / f, vgl_backend_calls[i] / f);
-        vgl_backend_us[i] = vgl_backend_calls[i] = 0;
+    vglCallTime callTimes[VGL_TIME_NUM];
+    vglGetCallTimes(callTimes);
+    for (int i = 0; i < VGL_TIME_NUM; i++) {
+        n += snprintf(line + n, sizeof(line) - n, " %s %.1f ms (%u)", calls[i], callTimes[i].us / 1000.0 / f, unsigned(callTimes[i].calls / f));
     }
     if (const uint32_t count = soundCount.exchange(0)) {
         log("sound: %.1f ms for each %.1f ms, longest %.1f, too late %u times", soundTotal.exchange(0) / 1000.0 / count,
@@ -141,6 +134,7 @@ void pictureDone(void*) {  // On the thread that shows the pictures, when the GP
 }
 
 void initGl() {
+    vglSetLogCallback([](const char* line) { logWrite(3, "vitaGL", line, strlen(line)); });
     vglSetCircularPoolSize(24 * 1024 * 1024);
     vglSetParamBufferSize(8 * 1024 * 1024);
     vglUseTripleBuffering(GL_TRUE);
@@ -164,14 +158,16 @@ void endFrameOnGl() {
     }
     endFrame();
     static int frames = 0;
+    GLint sceneCount = 0;
+    const vglSceneTime* scenes = vglGetSceneTimes(&sceneCount);
     if (options.trace == 3) {
-        for (unsigned i = 0; i < vgl_scene_count; i++) {
-            const auto& e = vgl_scenes[i];
+        for (int i = 0; i < sceneCount; i++) {
+            const auto& e = scenes[i];
             if (e.width != 960) continue;
             static unsigned sum = 0, pictures = 0;
             sum += e.us;
             if (++pictures == 4) {
-                log("first %d: %.2f ms, program %u, %u indices, state %x", traceLimit, sum / 4000.0, e.tag >> 20, e.tag & 0xfffff, e.state);
+                log("first %d: %.2f ms, program %u, %u indices, state %x", traceLimit, sum / 4000.0, unsigned(e.tag) >> 20, unsigned(e.tag) & 0xfffff, unsigned(e.tag >> 32));
                 sum = pictures = 0;
                 traceLimit = traceLimit >= traceTo ? traceFrom : traceLimit + traceStep;
             }
@@ -182,11 +178,11 @@ void endFrameOnGl() {
     if (options.trace == 4 && traceSplit) {  // The picture after a very long one, draw by draw
         traceSplit = false;
         std::string all;
-        for (unsigned i = 0; i < vgl_scene_count; i++) {
-            const auto& e = vgl_scenes[i];
+        for (int i = 0; i < sceneCount; i++) {
+            const auto& e = scenes[i];
             char text[100];
-            snprintf(text, sizeof(text), "scene %u: %ux%u draws %d, %.2f ms, program %u, %u indices, state %x\n", i, e.width, e.height, int(e.draws), e.us / 1000.0,
-                     e.tag >> 20, e.tag & 0xfffff, e.state);
+            snprintf(text, sizeof(text), "scene %d: %ux%u draws %d, %.2f ms, program %u, %u indices, state %x\n", i, e.width, e.height, int(e.draws), e.us / 1000.0,
+                     unsigned(e.tag) >> 20, unsigned(e.tag) & 0xfffff, unsigned(e.tag >> 32));
             all += text;
         }
         static int number = 0;
@@ -195,38 +191,37 @@ void endFrameOnGl() {
         sceIoWrite(file, all.data(), all.size());
         sceIoClose(file);
         log("split picture %d", number - 1);
-        vgl_scene_count = 0;
+        vglTraceScenes(GL_TRUE);
         return;
     }
     if (options.trace == 4) {  // Every picture that took long, with its passes
         unsigned total = 0;
-        for (unsigned i = 0; i < vgl_scene_count; i++) total += vgl_scenes[i].us;
+        for (int i = 0; i < sceneCount; i++) total += scenes[i].us;
         static int number = 0;
         number++;
         static int calm = 0;
         if (total > 41000 && ++calm > 25) calm = 0, traceSplit = true;
         if (total > 24000) {
             std::string all;
-            for (unsigned i = 0; i < vgl_scene_count; i++) {
-                const auto& e = vgl_scenes[i];
+            for (int i = 0; i < sceneCount; i++) {
+                const auto& e = scenes[i];
                 char text[60];
                 snprintf(text, sizeof(text), " %ux%u:%d=%.1f", e.width, e.height, int(e.draws), e.us / 1000.0);
                 all += text;
             }
             log("picture %d: %.1f ms |%s", number, total / 1000.0, all.c_str());
         }
-        vgl_scene_trace = 1;
-        vgl_scene_count = 0;
+        vglTraceScenes(GL_TRUE);
         return;
     }
     if (options.trace && ++frames % (options.trace == 2 ? 40 : 60) == 0) {
         std::string all;
         unsigned total = 0;
-        for (unsigned i = 0; i < vgl_scene_count; i++) {
-            const auto& e = vgl_scenes[i];
+        for (int i = 0; i < sceneCount; i++) {
+            const auto& e = scenes[i];
             char text[100];
-            snprintf(text, sizeof(text), "scene %u: %ux%u draws %d, %.2f ms, program %u, %u indices, state %x\n", i, e.width, e.height, int(e.draws), e.us / 1000.0,
-                     e.tag >> 20, e.tag & 0xfffff, e.state);
+            snprintf(text, sizeof(text), "scene %d: %ux%u draws %d, %.2f ms, program %u, %u indices, state %x\n", i, e.width, e.height, int(e.draws), e.us / 1000.0,
+                     unsigned(e.tag) >> 20, unsigned(e.tag) & 0xfffff, unsigned(e.tag >> 32));
             all += text;
             total += e.us;
         }
@@ -235,8 +230,7 @@ void endFrameOnGl() {
         sceIoWrite(file, all.data(), all.size());
         sceIoClose(file);
     }
-    vgl_scene_trace = options.trace;
-    vgl_scene_count = 0;
+    vglTraceScenes(options.trace != 0);
 }
 }  // namespace
 

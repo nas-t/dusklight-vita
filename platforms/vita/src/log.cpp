@@ -153,13 +153,3 @@ void log_internal(AuroraLogLevel level, const char* module, const char* message,
     }
 }
 }  // namespace aurora
-
-// Messages of vitaGL (LOG_ERRORS)
-extern "C" void vgl_file_log(const char* format, ...) {
-    char text[900];
-    va_list args;
-    va_start(args, format);
-    const int n = vsnprintf(text, sizeof(text), format, args);
-    va_end(args);
-    vita::logWrite(3, "vitaGL", text, n < (int)sizeof(text) ? n : sizeof(text) - 1);
-}

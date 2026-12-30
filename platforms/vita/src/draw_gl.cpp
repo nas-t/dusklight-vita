@@ -36,6 +36,8 @@ void convertLater();
 
 namespace vita {
 using namespace aurora::gx;
+int frameBuffers = 0;
+int mostFrameBuffers = 38;  // The deleted ones take a few pictures to go
 using aurora::Module;
 using aurora::Vec4;
 namespace gfx = aurora::gfx;
@@ -617,6 +619,7 @@ struct Target {
     GLuint framebuffer = 0;
     GLuint color = 0, depth = 0;  // Textures
     uint32_t width = 0, height = 0;
+    uint32_t frame = 0;  // Last used, for those of offscreens
 };
 Target efb;
 bool efbIsDisplay = false;
@@ -624,7 +627,7 @@ Target* target = &efb;
 int noDepths = 0;           // 1: from the next scene on the picture probably needs its depths no more, 2: that scene has begun
 uint32_t depthsWanted = 0;  // When that was wrong
 bool clearWaits = false;  // The picture gets cleared when something is drawn, since that may first happen elsewhere
-std::vector<Target> offscreens;
+std::list<Target> offscreens;  // Their addresses stay
 Target peeks[3];
 
 struct Applied {  // What OpenGL knows
@@ -1125,6 +1128,42 @@ void clearNow() {
     }
 }
 
+// The Vita has room for 48 frame buffers in all, and the game copies pictures to more and more places the longer it runs.
+// The textures stay, but those that were not drawn to for the longest time lose their frame buffer.
+struct Copy {
+    std::weak_ptr<wgpu::GlTexture> gl;
+    uint32_t frame;
+};
+static std::vector<Copy> copies;
+
+static void makeRoom() {
+    while (frameBuffers >= mostFrameBuffers) {
+        if (dropSpare()) continue;
+        const auto older = [](const auto& a, const auto& b) { return a.frame < b.frame; };
+        const auto copy = std::min_element(copies.begin(), copies.end(), older);
+        const auto off = std::min_element(offscreens.begin(), offscreens.end(), older);
+        const uint32_t copyAge = copy == copies.end() ? 0 : frame - copy->frame, offAge = off == offscreens.end() ? 0 : frame - off->frame;
+        if (std::max(copyAge, offAge) < 3) {
+            Log.warn("{} frame buffers in use", frameBuffers);
+            break;
+        }
+        if (copyAge >= offAge) {
+            if (const auto gl = copy->gl.lock(); gl && gl->framebuffer) {
+                glDeleteFramebuffers(1, &gl->framebuffer);
+                gl->framebuffer = 0;
+                frameBuffers--;
+            }
+            copies.erase(copy);
+        } else {
+            glDeleteFramebuffers(1, &off->framebuffer);
+            frameBuffers--;
+            glDeleteTextures(1, &off->color);
+            if (off->depth) glDeleteTextures(1, &off->depth);
+            offscreens.erase(off);
+        }
+    }
+}
+
 void makeTarget(Target& t, uint32_t width, uint32_t height, GLuint color) {
     t.width = width;
     t.height = height;
@@ -1139,7 +1178,10 @@ void makeTarget(Target& t, uint32_t width, uint32_t height, GLuint color) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
+    makeRoom();
     glGenFramebuffers(1, &t.framebuffer);
+    frameBuffers++;
+    Log.debug("frame buffer of {}x{}, there are {}", width, height, frameBuffers);
     glBindFramebuffer(GL_FRAMEBUFFER, t.framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.color, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -1374,11 +1416,19 @@ void initOcclusion() {
             "  float2 a = turn.xy * radius * float2(f[1].z, 1.0);\n"
             "  float2 b = float2(-turn.y, turn.x) * radius * float2(f[1].z, 1.0);\n"
             "  float scale = z * z * f[0].w;\n"  // To the height above the surface, in radii
-            "  float sum = 0.0;\n  float2 o;\n  float h;\n";
-        for (const auto& p : points) {
+            "  float2 o;\n  float h;\n  float2 e;\n  float slope = 0.0;\n  float3 high;\n";
+        for (int i = 0; i < 3; i++) {
+            const auto& p = points[i];
+            const float length = std::hypot(p[0], p[1]);
             body += fmt::format("  o = a * {:.2f} + b * {:.2f};\n"
-                                "  h = ((depth(uv + o) + depth(uv - o)) * 0.5 - d) * f[0].y * scale;\n"
-                                "  sum += saturate(h * {:.2f} - 0.06) * saturate(2.0 - h);\n", p[0], p[1], 1.6f / std::hypot(p[0], p[1]));
+                                "  e = float2(depth(uv + o), depth(uv - o));\n"
+                                "  high.{} = ((e.x + e.y) * 0.5 - d) * f[0].y * scale;\n"
+                                "  h = (e.x - e.y) * f[0].y * scale * {:.2f};\n  slope += h * h;\n", p[0], p[1], "xyz"[i], 0.5f / length);
+        }
+        // Ground that is seen at a flat angle: there a small hollow is a long way towards the eye, and would be a dark stripe
+        body += "  float3 near = saturate(2.0 - high);\n  high *= 1.0 / sqrt(1.0 + slope * 0.67);\n  float sum = 0.0;\n";
+        for (int i = 0; i < 3; i++) {
+            body += fmt::format("  sum += saturate(high.{0} * {1:.2f} - 0.06) * near.{0};\n", "xyz"[i], 1.6f / std::hypot(points[i][0], points[i][1]));
         }
         body += "  float fade = saturate(z * f[2].x + f[2].y);\n"
                 "  result = float4(1.0 - saturate(sum * f[1].w) * fade * f[2].z, saturate(log2(z) * 0.0625), 0.0, 1.0);\n";
@@ -1650,18 +1700,15 @@ void begin_offscreen(uint32_t width, uint32_t height) {
         efbScissor = vita::scissor;
     }
     target = nullptr;
-    offscreens.reserve(16);
     for (auto& t : offscreens) {
         if (t.width == width && t.height == height) target = &t;
     }
     if (!target) {
-        if (offscreens.size() == 16) {
-            Log.fatal("too many frame buffers");
-        }
-        offscreens.emplace_back();
-        target = &offscreens.back();
-        makeTarget(*target, width, height, 0);
+        Target t;
+        makeTarget(t, width, height, 0);  // May take away another one
+        target = &offscreens.emplace_back(t);
     }
+    target->frame = frame;
     bindTarget();
     glDisable(GL_SCISSOR_TEST);
     clearTarget(true, true, true, {0.f, 0.f, 0.f, 0.f}, 1.f);
@@ -1678,14 +1725,22 @@ void end_offscreen() {
     bindTarget();
 }
 
-static void copyInto(const TextureHandle& texture, const Target& from, GLuint source, ClipRect rect, int kind, bool depth) {
-    const auto& gl = texture->texture.gl;
+static void bindCopyTarget(const std::shared_ptr<wgpu::GlTexture>& gl, uint32_t width, uint32_t height) {
     if (!gl->framebuffer) {
+        std::erase_if(copies, [](const Copy& c) { return c.gl.expired(); });
         Target t;
-        makeTarget(t, texture->size.width, texture->size.height, gl->id);
+        makeTarget(t, width, height, gl->id);
         gl->framebuffer = t.framebuffer;
     }
+    const auto it = std::find_if(copies.begin(), copies.end(), [&](const Copy& c) { return !c.gl.owner_before(gl) && !gl.owner_before(c.gl); });
+    if (it == copies.end()) copies.push_back({gl, frame});
+    else it->frame = frame;
     glBindFramebuffer(GL_FRAMEBUFFER, gl->framebuffer);
+}
+
+static void copyInto(const TextureHandle& texture, const Target& from, GLuint source, ClipRect rect, int kind, bool depth) {
+    const auto& gl = texture->texture.gl;
+    bindCopyTarget(gl, texture->size.width, texture->size.height);
     // The filter is not exact enough between two texels to leave a copy of the same size alone: indices into a palette get off by one
     const bool sameSize = rect.width == int(texture->size.width) && rect.height == int(texture->size.height);
     bindRaw(0, source, depth || sameSize ? GL_NEAREST : GL_LINEAR);
@@ -1752,12 +1807,7 @@ void queue_palette_conv(tex_palette_conv::ConvRequest req) {
     }
     flushDraws();
     const auto& gl = req.dst->texture.gl;
-    if (!gl->framebuffer) {
-        Target t;
-        makeTarget(t, req.dst->size.width, req.dst->size.height, gl->id);
-        gl->framebuffer = t.framebuffer;
-    }
-    glBindFramebuffer(GL_FRAMEBUFFER, gl->framebuffer);
+    bindCopyTarget(gl, req.dst->size.width, req.dst->size.height);
     bindRaw(0, req.src->texture.gl->id, GL_NEAREST);
     bindRaw(1, req.tlut->texture.gl->id, GL_NEAREST);
     blit(req.variant == tex_palette_conv::Variant::FromFloat4 ? 0xfd : 0xfe, req.dst->size.width, req.dst->size.height, 0.f, 0.f, 1.f, 1.f);

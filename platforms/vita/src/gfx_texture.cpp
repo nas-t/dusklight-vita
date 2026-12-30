@@ -348,6 +348,17 @@ struct Spare {
     uint32_t size, id, framebuffer;
 };
 std::vector<Spare> spares;
+
+bool dropSpare() {
+    if (spares.empty()) {
+        return false;
+    }
+    glDeleteFramebuffers(1, &spares.front().framebuffer);
+    glDeleteTextures(1, &spares.front().id);
+    frameBuffers--;
+    spares.erase(spares.begin());
+    return true;
+}
 }  // namespace vita
 
 namespace wgpu {
@@ -357,7 +368,10 @@ GlTexture::~GlTexture() {
         vita::spares.push_back({reuse, id, framebuffer});
         return;
     }
-    if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
+    if (framebuffer) {
+        glDeleteFramebuffers(1, &framebuffer);
+        vita::frameBuffers--;
+    }
     if (id) glDeleteTextures(1, &id);
 }
 }  // namespace wgpu

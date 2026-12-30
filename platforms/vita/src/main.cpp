@@ -127,6 +127,7 @@ void readArguments(const char* path) {
             vita::detailTimes = number != 0;
         }
         else if (name == "jobs") vita::jobs::enabled = number & 1, skipDiscarded = number & 2, vita::jobs::disabled = number >> 2;
+        else if (name == "buffers") vita::mostFrameBuffers = number;
         else if (name == "fps") vita::options.fps = number;
         else if (name == "effects") vita::options.effects = number;
         else if (name == "bloom") vita::options.bloom = number;

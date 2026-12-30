@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <string>
+#include <list>
 #include <memory>
 #include <vector>
 
@@ -109,6 +110,8 @@ void initShaders();
 // --- draw_gl.cpp ---------------------------------------------------------------------------------------------------
 
 void flushDraws();
+extern int frameBuffers;  // How many there are
+bool dropSpare();         // Deletes one that waits for another use
 void setSky(bool on);  // See vitaDrawSky
 void mapPicture(bool keep);  // See vitaMapPicture
 void noMoreDepths();  // See vitaNoMoreDepths

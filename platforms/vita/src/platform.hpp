@@ -43,6 +43,7 @@ void describeFast(char* text, unsigned size);
 
 enum Effect : uint32_t { Occlusion = 1, SoftBloom = 2, FineShadows = 4, OcclusionOnly = 8 /* to look at it */ };
 extern int traceDraws, traceLimit, traceFrom, traceTo, traceStep;  // For trace=3
+extern int mostFrameBuffers;  // buffers=, to test with fewer
 extern int testEffects;  // From play.txt, or -1
 void initSystem();       // Clocks, touch, power
 

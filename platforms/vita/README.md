@@ -1,7 +1,7 @@
 # Dusklight for the PS Vita
 
 A port of Dusklight (upstream state: `cc279a3`) to the PS Vita with a GX renderer of its own on top of
-[vitaGL2](https://github.com/nas-t/vitaGL2). It renders in 960x544, without upscaling, and reaches 30 pictures per second in most places; big fights can fall to 22.
+[vitaGL2](https://github.com/nas-t/vitaGL2). It renders in 960x544 with two samples for each pixel, without upscaling, and reaches 30 pictures per second in most places; big fights can fall to 22.
 Where the GPU has time left, it adds ambient occlusion and finer shadows. On request it instead shows 60 pictures per second where the Vita is fast enough, mostly in small rooms and caves: the game still calculates 30 steps per second, and
 Dusklight's own interpolation adds a picture between them.
 
@@ -62,7 +62,7 @@ The options of the game have a second page "PS Vita". L and R go around the coll
 | Frame Rate | 30 fps (default), 60 fps (always tries), Auto (60 where the Vita is fast enough, only without extra effects) |
 | Bloom | Off, Classic (default, as on the GameCube), Soft (looks better, takes about four times as long) |
 | Shadows | Auto (default: fine together with the extra effects), Normal, Fine |
-| Multisampling | Off (default), 2x, 4x: smooth edges, takes time of the GPU, see below |
+| Multisampling | Off, 2x (default), 4x: smooth edges, takes time of the GPU, see below |
 | Show fps | Off (default), On: the pictures per second in the upper left corner |
 
 With "Free Camera" the right stick turns the camera around Link in every direction, and it stays there until L brings it back

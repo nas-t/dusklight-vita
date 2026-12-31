@@ -49,7 +49,7 @@ Everything is drawn in 960x544, without upscaling. What makes the game faster gi
 
 Rules for changes are in [AGENTS.md](../../AGENTS.md).
 
-The steps built without errors on a fresh clone (2026-12-28, with dependencies that were already there).
+The steps built without errors on a fresh clone (2026-12-31, with dependencies that were already there).
 
 ## Settings
 
@@ -102,3 +102,22 @@ They are in `ux0:data/dusklight/<region>/Card A` as `.gci` files, the format tha
   save already, which is then kept in `ux0:data/dusklight/backup`.
 
 The save has to be from the same version of the game (USA, Europe or Japan) as the disc image.
+
+## Credits
+
+In the order of how much of the port rests on them:
+
+1. [Dusklight](https://github.com/TwilitRealm/dusklight) by the Twilit Realm team and contributors: the game as a program for today's systems
+2. [zeldaret/tp](https://github.com/zeldaret/tp): the decompilation of Twilight Princess, without which there would be no Dusklight
+3. [Rinnegatamante](https://github.com/Rinnegatamante): [vitaGL](https://github.com/Rinnegatamante/vitaGL), OpenGL for the Vita, on which vitaGL2 and with it every picture of this
+   port is built, and the Vita version of [math-neon](https://github.com/Rinnegatamante/math-neon) (originally by Lachlan Tychsen-Smith)
+4. [Aurora](https://github.com/encounter/aurora) by encounter and contributors: the layer that stands in for the GameCube's system
+5. [DuskOnVita](https://github.com/NathanKneT/DuskOnVita) by Nathan Rihet and contributors: many of the faster calculations
+6. [vitasdk](https://github.com/vitasdk) and its contributors: compiler, headers and tools for the Vita
+7. [HENkaku and taiHEN](https://github.com/henkaku) by Team molecule, who opened the Vita for homebrew
+8. [glslang](https://github.com/KhronosGroup/glslang) and [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) by Khronos and contributors: the front of vita-shaderc
+9. [VitaShell](https://github.com/TheOfficialFloW/VitaShell) by TheFloW and [vitacompanion](https://github.com/devnoname120/vitacompanion) by devnoname120: installing, and testing from the PC
+10. The libraries Abseil, cxxopts, {fmt}, Dear ImGui, JSON for Modern C++, miniz, PicoSHA2, RmlUi, SDL and xxHash
+
+The port, [vitaGL2](https://github.com/nas-t/vitaGL2) and [vita-shaderc](https://github.com/nas-t/vita-shaderc) are by nas-t, written with Claude. Twilight Princess is a game by Nintendo, who
+have nothing to do with this port.

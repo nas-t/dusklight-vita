@@ -97,11 +97,11 @@ class Drawing:
         self.text(WHITE, text, width, 0.2, 0.05)
 
     def rear(self):
-        """The rear touchpad, of which the right half counts"""
+        """The rear touchpad, of which the middle counts"""
         self.panel(EDGE, -0.99, -0.55, 0.99, 0.55, 0.24)
         self.panel(RIM, -0.95, -0.51, 0.95, 0.51, 0.21)
         self.panel(DARK, -0.87, -0.43, 0.87, 0.43, 0.14)
-        self.panel((44, 104, 196), 0, -0.43, 0.87, 0.43, 0.14)
+        self.panel((44, 104, 196), -0.42, -0.43, 0.42, 0.43, 0.06)
         self.text(WHITE, "TOUCH", 0.78, 0.23, 0.05)
 
     def shoulders(self):

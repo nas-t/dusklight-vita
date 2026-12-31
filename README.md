@@ -38,7 +38,7 @@ The American version is the one that was tested. The European and the Japanese v
 | --- | --- |
 | Cross, Circle, Square, Triangle | A, B, X, Y |
 | L, R, Start, directional buttons | the same as on the GameCube |
-| Short tap on the right half of the rear touchpad, or a touch on the upper right corner of the screen | Z (Midna) |
+| Short tap on the middle of the rear touchpad, or a touch on the upper right corner of the screen | Z (Midna) |
 | Right stick | Camera as on the GameCube, or a free camera (options, page "PS Vita") |
 | Select | View through Link's eyes, with the free camera |
 

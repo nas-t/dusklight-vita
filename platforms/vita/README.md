@@ -74,7 +74,7 @@ in big fights 4x falls to 22 to 25. With "Extra Effects" on Auto, these come les
 
 The settings apply at once and are kept in `ux0:data/dusklight/settings.txt` after the question at the end is answered with yes.
 
-Z of the GameCube (Midna) is a short tap on the right half of the rear touchpad, or a touch on the
+Z of the GameCube (Midna) is a short tap on the middle third of the rear touchpad, or a touch on the
 upper right corner of the screen. Fingers that rest or slide on the rear touchpad do nothing.
 
 The game shows the buttons of the Vita in place of those of the GameCube. `make_buttons.py` draws them into `src/buttons.bin`.

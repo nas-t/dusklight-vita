@@ -508,7 +508,7 @@ void remotePad(SceCtrlData& pad) {
     }
 }
 
-// Taps on the right half of the rear touchpad since the last call. The fingers that hold the Vita rest there or slide:
+// Taps on the middle third of the rear touchpad since the last call. The fingers that hold the Vita rest there or slide:
 // only a short touch in one place counts.
 int rearTaps() {
     struct Touch {
@@ -531,7 +531,7 @@ int rearTaps() {
         for (unsigned i = 0; i < std::min<unsigned>(s.reportNum, SCE_TOUCH_MAX_REPORT); i++) {
             const SceTouchReport& r = s.report[i];
             Touch& t = touches[r.id];
-            if (!t.active) t = {s.timeStamp, r.x, r.y, true, r.x >= 1920 / 2, false};
+            if (!t.active) t = {s.timeStamp, r.x, r.y, true, r.x >= 1920 / 3 && r.x < 1920 * 2 / 3, false};
             t.seen = true;
             if (std::abs(r.x - t.x) > 150 || std::abs(r.y - t.y) > 150) t.valid = false;
         }
@@ -617,7 +617,7 @@ u32 PADRead(PADStatus* status) {
     for (const auto& m : map) {
         if (pad.buttons & m.vita) out.button |= m.cube;
     }
-    // Z is a tap on the right half of the rear touchpad: pressed for one step of the game, then released for one
+    // Z is a tap on the middle of the rear touchpad: pressed for one step of the game, then released for one
     static int taps = 0;
     static bool tapped = false;
     taps = std::min(taps + rearTaps(), 2);

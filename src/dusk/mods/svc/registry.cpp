@@ -264,6 +264,10 @@ void ModLoader::init_services() {
     svc::clear_services();
     for (const auto* module :
         {
+#ifdef __vita__
+            &svc::g_hostModule, &svc::g_logModule, &svc::g_resourceModule, &svc::g_hookModule,
+            &svc::g_overlayModule, &svc::g_textureModule, &svc::g_configModule, &svc::g_gameModule,
+#else
             &svc::g_hostModule,
             &svc::g_logModule,
             &svc::g_resourceModule,
@@ -290,6 +294,7 @@ void ModLoader::init_services() {
             &svc::g_messageModule,
             &svc::g_gamemodeModule,
             &svc::g_actorModule,
+#endif
         })
     {
         svc::register_module(*module);

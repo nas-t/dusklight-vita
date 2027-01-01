@@ -3,11 +3,14 @@ import re
 from pathlib import Path
 
 # Parts of src/dusk that the Vita build replaces (platforms/vita/src) or leaves out:
-# the RmlUi and Dear ImGui interfaces, mod loader, network, launcher
+# the RmlUi and Dear ImGui interfaces, native mods, network, launcher
 SKIP = re.compile(r"src/dusk/(ui/|imgui/|mods/|livesplit|discord|iso_validate|data\.cpp|logging\.cpp|mouse\.cpp|commands"
                   r"|OSThread|OSMutex|main\.cpp|presentation|texture_replacements|hq_minimap|gamepad_color)")
-# Of the mod loader only the queues for items and the message flow, which the game itself uses
-KEEP = ("src/dusk/mods/item_actor.cpp", "src/dusk/mods/item_checks.cpp", "src/dusk/mods/item_gives.cpp", "src/dusk/mods/svc/flow.cpp")
+# Of the mods: queues for items and the message flow, which the game itself uses, the loader, and the services it has on the Vita
+KEEP = tuple(f"src/dusk/mods/{n}.cpp" for n in (
+    "item_actor", "item_checks", "item_gives", "log_buffer", "loader/bundle_disk", "loader/bundle_zip", "loader/context", "loader/depgraph",
+    "loader/loader", "loader/manifest", "loader/natives", "loader/packages", "svc/config", "svc/flow", "svc/game", "svc/hook", "svc/host",
+    "svc/id_allocator", "svc/log", "svc/overlay", "svc/registry", "svc/resource", "svc/texture"))
 
 
 def lists(root):
@@ -30,11 +33,12 @@ def groups(root, vita, aurora, deps):
     au = sorted((al / "dolphin/gx").glob("*.cpp")) + sorted((al / "dolphin/gd").glob("*.cpp")) + \
         sorted((al / "dolphin/mtx").glob("*.c")) + sorted((al / "dolphin/thp").glob("*.cpp"))
     au += [al / "gx" / n for n in ("attr_fmt.cpp", "dl.cpp", "regs.cpp")]
-    au += [al / "gx" / n for n in ("shader_info.cpp", "texture.cpp")] + [al / "gfx/texture_convert.cpp", al / "dolphin/AR.cpp",
+    au += [al / "gx" / n for n in ("shader_info.cpp", "texture.cpp")]
+    au += [al / "gfx" / n for n in ("texture_convert.cpp", "png_io.cpp", "dds_io.cpp")] + [al / "dolphin/AR.cpp",
            al / "dolphin/card.cpp", al / "time.cpp", al / "io.cpp"] + sorted((al / "card").glob("*.cpp"))
     au += [al / "dolphin/os" / n for n in ("OSAddress.cpp", "OSAlloc.cpp", "OSArena.cpp", "OSBootInfo.cpp", "OSCache.cpp",
                                            "OSInit.cpp", "OSMemory.cpp", "OSTime.cpp")]
-    dep = [deps / "fmt/src/format.cc", deps / "miniz/miniz.c", deps / "xxhash/xxhash.c"]
+    dep = [root / "extern/borealis/src/update/version.cpp", deps / "fmt/src/format.cc", deps / "miniz/miniz.c", deps / "xxhash/xxhash.c"]
     for d in ("base/internal", "base", "container/internal", "hash/internal", "numeric", "strings", "strings/internal"):
         dep += [f for f in sorted((deps / "abseil/absl" / d).glob("*.cc"))
                 if not re.search(r"(test|benchmark|testing|mock|gentables|sampler|hash_generator|print_hash|poison"

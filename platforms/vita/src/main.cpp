@@ -38,6 +38,7 @@
 #include "dusk/gyro.h"
 #include "dusk/interp/frame_interpolation.h"
 #include "dusk/logging.h"
+#include "dusk/mod_loader.hpp"
 #include "dusk/main.h"
 #include "dusk/os.h"
 #include "dusk/settings.h"
@@ -433,6 +434,15 @@ void runGame() {
     vita::log("the main loop starts");
     mainLoop();
 }
+
+void initMods() {
+    sceIoMkdir(DATA_DIR "/mods", 0777);
+    auto& loader = dusk::mods::ModLoader::instance();
+    loader.set_search_dirs({{.path = DATA_DIR "/mods"}});
+    loader.set_cache_dir(DATA_DIR "/mod_cache");
+    loader.init();
+}
+
 // The language of the Vita in the order of OSGetLanguage, English for those the game does not have
 int systemLanguage() {
     SceAppUtilInitParam init{};
@@ -500,8 +510,43 @@ int pageLanguage() {
     return options.language >= 0 ? options.language : OSGetLanguage();
 }
 
+// In the order of their names, which stays while the game runs
+static const std::vector<dusk::mods::LoadedMod*>& sortedMods() {
+    static std::vector<dusk::mods::LoadedMod*> list;
+    if (list.empty()) {
+        for (auto& mod : dusk::mods::ModLoader::instance().mods()) {
+            list.push_back(&mod);
+        }
+        std::sort(list.begin(), list.end(), [](auto* a, auto* b) { return strcasecmp(a->metadata.name.c_str(), b->metadata.name.c_str()) < 0; });
+        list.resize(std::min<size_t>(list.size(), 32));  // See Settings::mods
+    }
+    return list;
+}
+
+int modCount() { return int(sortedMods().size()); }
+
+void modName(int mod, char* name, unsigned size) {
+    const std::string& text = sortedMods()[mod]->metadata.name;
+    unsigned n = 0;
+    for (size_t i = 0; i < text.size() && n + 1 < size; i++) {
+        const uint8_t c = text[i];
+        if (c < 0x80) {
+            name[n++] = char(c);
+        } else if ((c == 0xC2 || c == 0xC3) && i + 1 < text.size()) {  // Two bytes of UTF-8, one in the game
+            name[n++] = char((c & 3) << 6 | (text[++i] & 0x3F));
+        } else if (c >= 0xC0) {
+            name[n++] = '?';
+        }
+    }
+    name[n] = 0;
+}
+
 Settings settings() {
-    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows, options.showFps, options.samples, options.freeCamera};
+    unsigned mods = 0;
+    for (int i = 0; i < modCount(); i++) {
+        mods |= unsigned(sortedMods()[i]->cvarIsEnabled->getValue()) << i;
+    }
+    return {options.effects, options.fps == 0 && options.effects ? 30 : options.fps, options.bloom, options.shadows, options.showFps, options.samples, options.freeCamera, mods};
 }
 
 void change(const Settings& s) {
@@ -513,6 +558,13 @@ void change(const Settings& s) {
     options.samples = s.samples;
     options.freeCamera = s.stick != 0;
     dusk::getSettings().game.freeCamera.setValue(options.freeCamera);
+    for (int i = 0; i < modCount(); i++) {
+        auto& enabled = *sortedMods()[i]->cvarIsEnabled;
+        const bool on = s.mods >> i & 1;
+        if (enabled.getValue() != on) {
+            enabled.setValue(on);  // The loader notices it and saves it
+        }
+    }
 }
 
 void saveSettings() {
@@ -539,8 +591,8 @@ int main(int argc, char* argv[]) {
     dusk::registerSettings();
     dusk::ConfigPath = DATA_DIR;
     dusk::CachePath = DATA_DIR;
+    dusk::config::load_from_user_preferences();  // Only settings of mods are changed there
     defaults();
-    dusk::config::load_from_user_preferences();
     readArguments(SETTINGS_FILE);
     readArguments(DATA_DIR "/args.txt");
     dusk::getSettings().game.freeCamera.setValue(vita::options.freeCamera);
@@ -579,6 +631,7 @@ int main(int argc, char* argv[]) {
     mDoRst::setResetData(&resetData);
     mDoRst::offReset();
     mDoRst::setLogoScnFlag(0);
+    initMods();
     dComIfG_ct();
     mDoDvdThd::SyncWidthSound = false;
     dusk::ui::prelaunch_state().firstLaunch = false;

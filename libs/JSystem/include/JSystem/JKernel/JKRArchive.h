@@ -235,6 +235,10 @@ protected:
     mutable std::string mArcOverlaysPath;
     mutable std::unordered_map<u32, std::string> mIdxToPathMap;
     mutable bool mArcOverlaysPathResolved = false;
+#ifdef __vita__
+    mutable bool mArcOverlaysThere = false;
+    mutable u64 mArcOverlaysChecked = 0;
+#endif
 
     bool buildArcOverlaysPath() const;
     void buildIndexToPathMap(u32 dirIndex, const std::string& currentPath) const;

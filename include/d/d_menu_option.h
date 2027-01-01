@@ -130,6 +130,7 @@ public:
     u8 mVitaRow;       // On the screen, which has room for five
     u8 mVitaTop;       // What is in the first of them
     u8 mVitaValue[7];  // See VitaSetting
+    u32 mVitaMods;     // As in vita::Settings
     vita::Settings mVitaBefore;
 #endif
 

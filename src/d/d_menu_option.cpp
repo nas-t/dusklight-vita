@@ -3143,17 +3143,23 @@ static void setText(J2DPane* pane, const char* text) {
 // what comes from the left, then from the right.
 void dMenu_Option_c::setVitaStrings() {
     char title[16];
-    snprintf(title, sizeof(title), "PS Vita  %d/%d", mVitaTop + mVitaRow + 1, VITA_SETTINGS);
+    snprintf(title, sizeof(title), "PS Vita  %d/%d", mVitaTop + mVitaRow + 1, VITA_SETTINGS + vita::modCount());
     setText(field_0x270[0], title);
     for (int row = 0; row < VITA_ROWS; row++) {
-        const int setting = mVitaTop + row;
-        const int count = VITA_COUNT[setting];
+        const int setting = mVitaTop + row, mod = setting - VITA_SETTINGS;  // After the settings come the mods
+        const int count = mod < 0 ? VITA_COUNT[setting] : 2;
+        const int now = mod < 0 ? mVitaValue[setting] : mVitaMods >> mod & 1;
+        const char* const* values = vitaTexts().value[mod < 0 ? setting : VITA_SHOW_FPS];  // Off and on
+        char name[24];
+        if (mod >= 0) {
+            vita::modName(mod, name, sizeof(name));
+        }
         for (int i = 0; i < 2; i++) {
-            setText(field_0x21c[row][i], vitaTexts().label[setting]);
+            setText(field_0x21c[row][i], mod < 0 ? vitaTexts().label[setting] : name);
         }
         const int offset[3] = {0, count - 1, 1};
         for (int i = 0; i < 6; i++) {
-            setText(mpMenuText[row][i]->getPanePtr(), vitaTexts().value[setting][(mVitaValue[setting] + offset[i / 2]) % count]);
+            setText(mpMenuText[row][i]->getPanePtr(), values[(now + offset[i / 2]) % count]);
         }
     }
 }
@@ -3174,6 +3180,7 @@ void dMenu_Option_c::showVitaPage(bool i_show) {
         mVitaValue[VITA_SHADOWS] = cLib_minMaxLimit<int>(s.shadows, 0, 2);
         mVitaValue[VITA_SAMPLES] = cLib_minMaxLimit<int>(s.samples / 2, 0, 2);
         mVitaValue[VITA_SHOW_FPS] = s.showFps != 0;
+        mVitaMods = s.mods;
         mVitaRow = mVitaTop = 0;
         for (int i = 0; i < 2; i++) {
             mpString->getString(0x547, zText[i], NULL, NULL, NULL, 0);
@@ -3205,7 +3212,7 @@ void dMenu_Option_c::vita_move() {
     const bool right = checkRightTrigger();
     if (up || down) {
         const int setting = mVitaTop + mVitaRow + (up ? -1 : 1);
-        if (setting >= 0 && setting < VITA_SETTINGS) {
+        if (setting >= 0 && setting < VITA_SETTINGS + vita::modCount()) {
             if (setting < mVitaTop) {
                 mVitaTop = setting;
             } else if (setting >= mVitaTop + VITA_ROWS) {
@@ -3218,8 +3225,12 @@ void dMenu_Option_c::vita_move() {
         }
     } else if (left || right) {
         const int setting = mVitaTop + mVitaRow;
-        const int count = VITA_COUNT[setting];
-        mVitaValue[setting] = (mVitaValue[setting] + (left ? count - 1 : 1)) % count;
+        if (setting < VITA_SETTINGS) {
+            const int count = VITA_COUNT[setting];
+            mVitaValue[setting] = (mVitaValue[setting] + (left ? count - 1 : 1)) % count;
+        } else {
+            mVitaMods ^= 1u << (setting - VITA_SETTINGS);
+        }
         // 60 pictures where possible or effects where possible: both need the same time
         if (setting == VITA_EFFECTS && mVitaValue[VITA_EFFECTS] != 0 && mVitaValue[VITA_RATE] == 2) {
             mVitaValue[VITA_RATE] = 0;
@@ -3227,7 +3238,7 @@ void dMenu_Option_c::vita_move() {
             mVitaValue[VITA_EFFECTS] = 0;
         }
         vita::change({mVitaValue[VITA_EFFECTS], VITA_FPS[mVitaValue[VITA_RATE]], mVitaValue[VITA_BLOOM], mVitaValue[VITA_SHADOWS],
-                      mVitaValue[VITA_SHOW_FPS], mVitaValue[VITA_SAMPLES] * 2, mVitaValue[VITA_STICK]});
+                      mVitaValue[VITA_SHOW_FPS], mVitaValue[VITA_SAMPLES] * 2, mVitaValue[VITA_STICK], mVitaMods});
         field_0x3da = left ? -5 : 5;
         field_0x3ef = OPTION_SELECT(PROC_CHANGE_MOVE_e);
         field_0x3f5 = OPTION_SELECT(PROC_ATTEN_e);

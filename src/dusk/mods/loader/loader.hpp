@@ -6,6 +6,18 @@
 #include "dusk/archive.hpp"
 #include "dusk/mod_loader.hpp"
 
+#ifdef __vita__
+// Paths like ux0:data begin with the name of a device. The standard library takes them for relative ones.
+namespace dusk::mods::vita_filesystem {
+using namespace std::filesystem;
+inline path absolute(const path& p) { return p; }
+inline path absolute(const path& p, std::error_code& error) {
+    error.clear();
+    return p;
+}
+}  // namespace dusk::mods::vita_filesystem
+#endif
+
 namespace dusk::mods {
 
 #if DUSK_CODE_MODS

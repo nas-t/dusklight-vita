@@ -14,7 +14,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef __vita__
+namespace fs = dusk::mods::vita_filesystem;
+#else
 namespace fs = std::filesystem;
+#endif
 
 namespace dusk::mods {
 namespace {

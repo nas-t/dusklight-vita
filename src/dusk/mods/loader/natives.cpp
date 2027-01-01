@@ -20,7 +20,11 @@
 #include <variant>
 
 using namespace std::string_view_literals;
+#ifdef __vita__
+namespace fs = dusk::mods::vita_filesystem;
+#else
 namespace fs = std::filesystem;
+#endif
 
 #if defined(_WIN32)
 #if defined(_M_ARM64)

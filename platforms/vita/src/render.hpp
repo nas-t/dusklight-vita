@@ -151,5 +151,6 @@ extern FrameStats frameStats;
 
 void bindTexture(unsigned unit, const aurora::gfx::TextureBind& bind);
 void bindRaw(unsigned unit, GLuint texture, GLenum filter);
+aurora::gfx::TextureHandle newBc3Texture(uint32_t width, uint32_t height, uint32_t mips, const uint8_t* data);
 extern uint64_t textureMemory;
 }  // namespace vita

@@ -3,7 +3,6 @@
 #include "render.hpp"
 
 #include "gfx/texture_convert.hpp"
-#include "gfx/texture_replacement.hpp"
 #include "gx/texture.hpp"
 
 #include <algorithm>
@@ -342,6 +341,35 @@ void bindTexture(unsigned unit, const aurora::gfx::TextureBind& bind) {
                          (mips ? 0x100 | (static_cast<uint8_t>(static_cast<int8_t>(obj.lod_bias() * 32.f)) << 16) : 0));
 }
 
+// Of a DDS file: blocks from left to right
+aurora::gfx::TextureHandle newBc3Texture(uint32_t width, uint32_t height, uint32_t mips, const uint8_t* data) {
+    if (!powerOf2(width) || !powerOf2(height) || width < 4 || height < 4) {
+        return {};
+    }
+    uint32_t levels = 0, offsets[12], total = 0;
+    for (; levels < std::min(mips, 11u) && (levels == 0 || (width >> levels >= 8 && height >> levels >= 8)); levels++) {
+        offsets[levels] = total;
+        total += (width >> levels) * (height >> levels);
+    }
+    auto* memory = static_cast<uint8_t*>(vglForceAllocAligned(16, total, GL_TRUE));
+    if (!memory) {
+        Log.error("no memory for a texture of {} bytes", total);
+        return {};
+    }
+    for (uint32_t i = 0; i < levels; i++) {
+        const uint32_t w = (width >> i) / 4, h = (height >> i) / 4;
+        const Order order(w, h, true, 0);
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++, data += 16) {
+                memcpy(memory + offsets[i] + (order.row[y] + order.column[x]) * 16, data, 16);
+            }
+        }
+    }
+    const GLuint id = makeTexture();
+    vglSetupTexture(GL_TEXTURE_2D, memory, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR, SCE_GXM_TEXTURE_SWIZZLED_ARBITRARY, width, height, levels);
+    return makeHandle(id, width, height, levels, GX_TF_RGBA8, W::BC3RGBAUnorm);
+}
+
 // The game changes the palette of the map in every frame, which throws away the converted texture and wants another
 // one. New frame buffers are expensive.
 struct Spare {
@@ -380,10 +408,15 @@ namespace aurora::gfx {
 using namespace vita;
 
 uint64_t calc_texture_size(wgpu::TextureFormat format, uint32_t width, uint32_t height, uint32_t mips) noexcept {
-    const uint32_t bits = format == W::R8Unorm ? 8 : format == W::RG8Unorm ? 16 : format == W::BC1RGBAUnorm ? 4 : 32;
+    const bool bc3 = format == W::BC3RGBAUnorm, blocks = bc3 || format == W::BC1RGBAUnorm;
+    const uint32_t bits = format == W::R8Unorm || bc3 ? 8 : format == W::RG8Unorm ? 16 : blocks ? 4 : 32;
+    if (format > W::BC3RGBAUnorm) {
+        return 0;  // Of a file with something the Vita does not know
+    }
     uint64_t total = 0;
     for (uint32_t i = 0; i < std::max(mips, 1u); i++) {
-        total += static_cast<uint64_t>(std::max(width >> i, 1u)) * std::max(height >> i, 1u) * bits / 8;
+        const uint32_t w = std::max(width >> i, 1u), h = std::max(height >> i, 1u);
+        total += static_cast<uint64_t>(blocks ? (w + 3) & ~3 : w) * (blocks ? (h + 3) & ~3 : h) * bits / 8;
     }
     return total;
 }
@@ -477,14 +510,4 @@ TextureHandle new_conv_texture(uint32_t width, uint32_t height, u32 gxFormat, co
     handle->texture.gl->reuse = size;
     return handle;
 }
-
-namespace texture_replacement {
-void shutdown() noexcept {}
-StreamingStats process_streaming() noexcept { return {}; }
-std::optional<ReplacementResult> find_pointer_replacement(const GXTexObj_&) noexcept { return {}; }
-std::optional<ReplacementResult> find_source_replacement(const GXTexObj_&, const aurora::texture::TextureSourceKey&) noexcept { return {}; }
-bool should_build_source_key() noexcept { return false; }
-std::string build_texture_replacement_name(const GXTexObj_&) noexcept { return {}; }
-std::string build_texture_replacement_name(const aurora::texture::TextureSourceKey&) noexcept { return {}; }
-}  // namespace texture_replacement
 }  // namespace aurora::gfx

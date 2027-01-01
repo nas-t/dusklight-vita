@@ -1,5 +1,5 @@
 // The DVD of the GameCube: reads the files of the game from its ISO image. NKit images work too, they keep the
-// file table right.
+// file table right. Files of mods take the place of files of the disc or come in addition.
 #include "platform.hpp"
 
 #include <aurora/dvd.h>
@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <strings.h>
+#include <unordered_map>
 #include <vector>
 
 #include <psp2/io/fcntl.h>
@@ -62,9 +64,64 @@ int readAt(void* out, u32 length, u64 offset) {
     return (int)done;
 }
 
+// Files of mods. The numbers of the disc's files stay, those for additional files and directories follow them and are
+// never given to another path.
+struct ModFile {
+    void* userData = nullptr;
+    u32 size = 0;
+};
+struct Extra {
+    std::string name;
+    s32 parent;
+    bool dir;
+    bool there;  // Otherwise from a mod that was switched off
+    ModFile file;
+};
+AuroraOverlayCallbacks sModCallbacks;
+std::unordered_map<s32, ModFile> sReplaced;
+std::vector<Extra> sExtras;
+std::mutex sModLock;  // For the two above. The game looks for files in several threads
+
+s32 findExtra(s32 dir, const char* name, size_t length, bool gone = false) {
+    for (size_t i = 0; i < sExtras.size(); i++) {
+        const Extra& e = sExtras[i];
+        if (e.parent == dir && (e.there || gone) && e.name.size() == length && strncasecmp(e.name.c_str(), name, length) == 0) {
+            return s32(sEntries.size() + i);
+        }
+    }
+    return -1;
+}
+
+const Extra* extra(s32 entry) {
+    const size_t i = size_t(entry) - sEntries.size();
+    return entry >= (s32)sEntries.size() && i < sExtras.size() && sExtras[i].there ? &sExtras[i] : nullptr;
+}
+
+bool isDir(s32 entry) {
+    const Extra* e = extra(entry);
+    return e ? e->dir : entry >= 0 && (u32)entry < sEntries.size() && sEntries[entry].dir;
+}
+
 int readFile(const DVDFileInfo* file, void* out, s32 length, s32 offset) {
     if (offset < 0 || (u32)offset >= file->length) {
         return offset == (s32)file->length ? 0 : DVD_RESULT_FATAL_ERROR;
+    }
+    if (void* handle = file->cb.userData) {
+        if (sModCallbacks.seek(handle, offset, 0) != offset) {
+            return DVD_RESULT_FATAL_ERROR;
+        }
+        int done = 0;
+        while (done < length) {
+            const int64_t n = sModCallbacks.read(handle, (uint8_t*)out + done, length - done);
+            if (n < 0) {
+                return DVD_RESULT_FATAL_ERROR;
+            }
+            if (n == 0) {
+                break;
+            }
+            done += int(n);
+        }
+        return done;
     }
     // The disc has whole sectors: reads rounded up to 32 bytes go past the end of the file
     return readAt(out, length, (u64)file->startAddr + offset);
@@ -72,6 +129,20 @@ int readFile(const DVDFileInfo* file, void* out, s32 length, s32 offset) {
 
 u32 sCurrentDir = 0;
 
+s32 child(u32 dir, const char* name, size_t n) {
+    if (dir < sEntries.size()) {
+        const u32 end = sEntries[dir].next;
+        for (u32 i = dir + 1; i < end; i = sEntries[i].dir ? sEntries[i].next : i + 1) {
+            const char* other = &sNames[sEntries[i].name];
+            if (strncasecmp(other, name, n) == 0 && other[n] == 0) {
+                return (s32)i;
+            }
+        }
+    }
+    return findExtra(dir, name, n);
+}
+
+// With sModLock
 s32 find(const char* path) {
     u32 dir = *path == '/' ? 0 : sCurrentDir;
     while (*path) {
@@ -82,18 +153,11 @@ s32 find(const char* path) {
         if (n == 0) {
             break;
         }
-        if (!sEntries[dir].dir) {
+        if (!isDir(dir)) {
             return -1;
         }
-        u32 i = dir + 1;
-        const u32 end = sEntries[dir].next;
-        for (; i < end; i = sEntries[i].dir ? sEntries[i].next : i + 1) {
-            const char* name = &sNames[sEntries[i].name];
-            if (strncasecmp(name, path, n) == 0 && name[n] == 0) {
-                break;
-            }
-        }
-        if (i >= end) {
+        const s32 i = child(dir, path, n);
+        if (i < 0) {
             return -1;
         }
         dir = i;
@@ -199,9 +263,71 @@ const u8* DVDGetDOLLocation(s32* size) {
     return sDol.empty() ? nullptr : sDol.data();
 }
 
-s32 DVDConvertPathToEntrynum(const char* path) { return path && !sEntries.empty() ? find(path) : -1; }
+s32 DVDConvertPathToEntrynum(const char* path) {
+    if (!path || sEntries.empty()) {
+        return -1;
+    }
+    std::lock_guard lock(sModLock);
+    return find(path);
+}
+
+void aurora_dvd_overlay_callbacks(const AuroraOverlayCallbacks* callbacks) { sModCallbacks = *callbacks; }
+
+// Files that are open stay as they are
+void aurora_dvd_overlay_files(const AuroraOverlayFile* files, size_t count, s32* entries) {
+    std::lock_guard lock(sModLock);
+    sReplaced.clear();
+    for (Extra& e : sExtras) {
+        e.there = false;
+    }
+    for (size_t f = 0; f < count; f++) {
+        const ModFile file{files[f].userData, u32(files[f].size)};
+        s32 entry = 0;
+        for (const char* path = files[f].fileName; entry >= 0;) {
+            path += strspn(path, "/");
+            const size_t n = strcspn(path, "/");
+            const bool last = path[n] == 0;
+            if (n == 0) {
+                entry = -1;
+                break;
+            }
+            s32 next = child(entry, path, n);
+            if (next < 0) {
+                next = findExtra(entry, path, n, true);
+                if (next < 0) {
+                    next = s32(sEntries.size() + sExtras.size());
+                    sExtras.push_back({std::string(path, n), entry, !last, true, {}});
+                }
+                Extra& e = sExtras[next - sEntries.size()];
+                e.there = true;
+                e.dir = !last;
+            }
+            entry = isDir(next) == last ? -1 : next;  // A file where others have a directory
+            if (last) {
+                break;
+            }
+            path += n;
+        }
+        if (entry < 0) {
+            vita::log("mods: no place for %s", files[f].fileName);
+        } else if ((u32)entry < sEntries.size()) {
+            sReplaced[entry] = file;
+        } else {
+            sExtras[entry - sEntries.size()].file = file;
+        }
+        if (entries) {
+            entries[f] = entry;
+        }
+    }
+}
 
 BOOL DVDConvertEntrynumToPath(s32 entry, char* path, u32 size) {
+    std::lock_guard lock(sModLock);
+    std::string end;
+    while (const Extra* e = extra(entry)) {
+        end = '/' + e->name + end;
+        entry = e->parent;
+    }
     if (entry < 0 || (u32)entry >= sEntries.size() || size == 0) {
         return FALSE;
     }
@@ -216,6 +342,7 @@ BOOL DVDConvertEntrynumToPath(s32 entry, char* path, u32 size) {
         out += &sNames[sEntries[i].name];
         dir = i;
     }
+    out += end;
     if (out.empty()) {
         out = "/";
     }
@@ -225,10 +352,22 @@ BOOL DVDConvertEntrynumToPath(s32 entry, char* path, u32 size) {
 }
 
 BOOL DVDFastOpen(s32 entry, DVDFileInfo* file) {
-    if (entry < 0 || (u32)entry >= sEntries.size() || sEntries[entry].dir) {
-        return FALSE;
+    ModFile changed;
+    {
+        std::lock_guard lock(sModLock);
+        const Extra* e = extra(entry);
+        if (entry < 0 || isDir(entry) || (!e && (u32)entry >= sEntries.size())) {
+            return FALSE;
+        }
+        const auto replaced = sReplaced.find(entry);
+        changed = e ? e->file : replaced != sReplaced.end() ? replaced->second : ModFile();
     }
     memset(file, 0, sizeof(*file));
+    if (changed.userData) {
+        file->cb.userData = sModCallbacks.open(changed.userData);
+        file->length = changed.size;
+        return file->cb.userData != nullptr;
+    }
     file->startAddr = sEntries[entry].offset;
     file->length = sEntries[entry].next;
     return TRUE;
@@ -236,7 +375,8 @@ BOOL DVDFastOpen(s32 entry, DVDFileInfo* file) {
 
 BOOL DVDChangeDir(const char* path) {
     const s32 entry = DVDConvertPathToEntrynum(path);
-    if (entry < 0 || !sEntries[entry].dir) {
+    std::lock_guard lock(sModLock);
+    if (!isDir(entry)) {
         return FALSE;
     }
     sCurrentDir = entry;
@@ -252,20 +392,35 @@ BOOL DVDLowReadDiskID(DVDDiskID* id, DVDLowCallback callback) {
 }
 
 BOOL DVDFastOpenDir(s32 entry, DVDDir* dir) {
-    if (entry < 0 || (u32)entry >= sEntries.size() || !sEntries[entry].dir) {
+    std::lock_guard lock(sModLock);
+    if (!isDir(entry)) {
         return FALSE;
     }
     dir->entryNum = entry;
-    dir->location = entry + 1;
-    dir->next = sEntries[entry].next;
+    const bool added = (u32)entry >= sEntries.size();
+    dir->location = added ? sEntries.size() : entry + 1;
+    dir->next = added ? entry : sEntries[entry].next;
     return TRUE;
 }
 
 int DVDOpenDir(const char* path, DVDDir* dir) { return DVDFastOpenDir(DVDConvertPathToEntrynum(path), dir); }
 
 int DVDReadDir(DVDDir* dir, DVDDirEntry* out) {
-    const u32 i = dir->location;
-    if (i <= dir->entryNum || i >= dir->next) {
+    u32 i = dir->location;
+    if (i >= dir->next || i >= sEntries.size()) {  // After those of the disc come those of mods
+        std::lock_guard lock(sModLock);
+        i = std::max<u32>(i, sEntries.size());
+        for (; i - sEntries.size() < sExtras.size(); i++) {
+            Extra& e = sExtras[i - sEntries.size()];
+            if (e.there && e.parent == (s32)dir->entryNum) {
+                out->entryNum = i;
+                out->isDir = e.dir;
+                out->name = e.name.data();
+                dir->location = i + 1;
+                return TRUE;
+            }
+        }
+        dir->location = i;
         return FALSE;
     }
     out->entryNum = i;
@@ -291,6 +446,10 @@ s32 DVDCancel(volatile DVDCommandBlock* block) {
 
 BOOL DVDClose(DVDFileInfo* file) {
     DVDCancel(&file->cb);
+    if (file->cb.userData) {
+        sModCallbacks.close(file->cb.userData);
+        file->cb.userData = nullptr;
+    }
     return TRUE;
 }
 

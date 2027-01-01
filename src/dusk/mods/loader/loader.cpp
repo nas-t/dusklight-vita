@@ -37,7 +37,11 @@
 #include <utility>
 #include <variant>
 
+#ifdef __vita__
+namespace fs = dusk::mods::vita_filesystem;
+#else
 namespace fs = std::filesystem;
+#endif
 
 namespace dusk::mods {
 namespace {
@@ -558,12 +562,14 @@ void ModLoader::flush_toasts() {
 
     const auto names = std::exchange(m_pendingFailures, {});
 
+#ifndef __vita__  // It has a page in the options of the game instead
     // Skip displaying toasts if the mods window is currently open
     if (const auto* window = dynamic_cast<const ui::ModsWindow*>(ui::top_document())) {
         if (window->visible()) {
             return;
         }
     }
+#endif
 
     ui::Toast toast{.type = "warning", .duration = std::chrono::seconds{5}};
     if (names.size() == 1) {

@@ -86,7 +86,11 @@ ModResult host_data_dir(ModContext* context, const char** outPath) {
     }
 
     if (mod->dataDirUtf8.empty()) {
+#ifdef __vita__
+        namespace fs = dusk::mods::vita_filesystem;
+#else
         namespace fs = std::filesystem;
+#endif
         std::error_code ec;
         const fs::path path = fs::absolute(dusk::ConfigPath / "mod_data" / mod->metadata.id, ec);
         if (ec) {

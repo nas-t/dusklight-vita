@@ -353,12 +353,20 @@ void JKRArchive::buildIndexToPathMap(u32 dirIndex, const std::string& currentPat
 }
 
 bool JKRArchive::getOverlayPath(SDIFileEntry* entry, std::string& path) const {
-#ifdef __vita__
-    return false;  // No mods here, and looking for each picture of the display took several ms
-#endif
     if (entry == nullptr || !buildArcOverlaysPath()) {
         return false;
     }
+#ifdef __vita__
+    // Looking for each picture of the display took several ms: first see once if mods have anything for this archive
+    const u64 generation = sArcOverlayGeneration.load(std::memory_order_acquire) + 1;
+    if (mArcOverlaysChecked != generation) {
+        mArcOverlaysChecked = generation;
+        mArcOverlaysThere = DVDConvertPathToEntrynum(mArcOverlaysPath.c_str()) >= 0;
+    }
+    if (!mArcOverlaysThere) {
+        return false;
+    }
+#endif
 
     if (mIdxToPathMap.empty()) {
         buildIndexToPathMap(0, std::string{&mStringTable[mNodes[0].name_offset]} + "/");

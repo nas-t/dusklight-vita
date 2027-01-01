@@ -11,7 +11,7 @@ No game data is included. The game needs a disc image of your own.
 
 | Path | Content |
 | --- | --- |
-| `src/` | Renderer, threads, input, sound, disc access, log, button symbols |
+| `src/` | Renderer, threads, input, sound, disc access, log, button symbols, mods |
 | `build.py`, `package.py`, `sources.py` | Build without CMake, packs the VPK |
 | `vsc.bin` | The shaders seen so far, translated with [vita-shaderc](https://github.com/nas-t/vita-shaderc) |
 | `hot.txt` | Functions that are laid out next to each other in the program |
@@ -90,6 +90,20 @@ does, and `fps=0` then goes up to 60 pictures per second where possible. The log
 `libshacccg.suprx` is not needed and never loaded.
 `vsc=2` ignores `vsc.bin` and what was compiled before, for tests.
 
+## Mods
+
+The port reads the mods of Dusklight: put the `.dusk` file into `ux0:data/dusklight/mods` and start the game. Installed mods are listed below
+the settings on the page "PS Vita" and can be turned on and off there. A mod that changes files of the game shows its effect when the
+game loads them the next time.
+
+What works are mods made of files:
+
+- `overlay/`: files in place of those on the disc, also single ones inside of an archive
+- `textures/`: pictures in place of textures, with the names Dolphin gives them. PNG, and DDS with BC1, BC3 or RGBA8. The GPU of the Vita
+  does not know BC7 and ASTC: then the original texture stays. Pictures with more than 1024 pixels on a side are made smaller.
+
+Mods with program code for a PC do not work on the Vita.
+
 ## Saved games
 
 They are in `ux0:data/dusklight/<region>/Card A` as `.gci` files, the format that Dolphin and Dusklight on a PC use. The region is
@@ -117,7 +131,7 @@ In the order of how much of the port rests on them:
 7. [HENkaku and taiHEN](https://github.com/henkaku) by Team molecule, who opened the Vita for homebrew
 8. [glslang](https://github.com/KhronosGroup/glslang) and [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) by Khronos and contributors: the front of vita-shaderc
 9. [VitaShell](https://github.com/TheOfficialFloW/VitaShell) by TheFloW and [vitacompanion](https://github.com/devnoname120/vitacompanion) by devnoname120: installing, and testing from the PC
-10. The libraries Abseil, cxxopts, {fmt}, Dear ImGui, JSON for Modern C++, miniz, PicoSHA2, RmlUi, SDL and xxHash
+10. The libraries Abseil, cxxopts, {fmt}, Dear ImGui, JSON for Modern C++, libpng, miniz, PicoSHA2, RmlUi, SDL and xxHash
 
 The port, [vitaGL2](https://github.com/nas-t/vitaGL2) and [vita-shaderc](https://github.com/nas-t/vita-shaderc) are by nas-t, written with Claude. Twilight Princess is a game by Nintendo, who
 have nothing to do with this port.

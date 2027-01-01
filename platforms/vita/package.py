@@ -7,7 +7,7 @@ from pathlib import Path
 TITLE_ID = "DUSKLIGHT"
 LIBS = """vitaGL mathneon SceCommonDialog_stub SceGxm_stub SceDisplay_stub
  SceAppMgr_stub SceCtrl_stub SceTouch_stub SceMotion_stub ScePower_stub SceKernelDmacMgr_stub SceSysmodule_stub SceAudio_stub SceRtc_stub
- SceAppUtil_stub SceLibKernel_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceKernelModulemgr_stub z stdc++ m c gcov""".split()
+ SceAppUtil_stub SceLibKernel_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceKernelModulemgr_stub png16 z stdc++ m c gcov""".split()
 VITAGL_FLAGS = ["NO_SPLASHSCREEN=1", "HAVE_UNFLIPPED_FBOS=1", "STORE_DEPTH_STENCIL=1", "LOG_ERRORS=1", "SINGLE_THREADED_GC=1", "HAVE_TIMING=1",
                 "HAVE_ACCURATE_MSAA=1",  # Only the picture itself has several samples for each pixel
                 "NO_RUNTIME_COMPILER=1"]  # The game has all its shaders as GXPs, and vita-shaderc for the rest

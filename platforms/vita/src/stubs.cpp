@@ -1,4 +1,4 @@
-// Parts of the PC version that the Vita does not have: mods, RmlUi, Dear ImGui, mouse
+// Parts of the PC version that the Vita does not have: RmlUi, Dear ImGui, mouse, and of the mods what belongs to native code
 #include "platform.hpp"
 
 #include <dolphin/types.h>
@@ -12,6 +12,7 @@
 #include "dusk/commands.hpp"
 #include "dusk/hq_minimap.hpp"
 #include "dusk/mods/loader/loader.hpp"
+#include "dusk/mods/queue.hpp"
 #include "dusk/mods/svc/actor.hpp"
 #include "dusk/mods/svc/audio_res/bst.hpp"
 #include "dusk/mods/svc/audio_res/wsys.hpp"
@@ -19,14 +20,14 @@
 #include "dusk/mods/svc/stage.hpp"
 #include "dusk/mouse.h"
 #include "dusk/presentation.hpp"
+#include "dusk/mods/updates.hpp"
 #include "dusk/ui/icon_provider.hpp"
+#include "dusk/ui/mod_texture_provider.hpp"
 #include "dusk/ui/prelaunch.hpp"
 #include "dusk/ui/touch_controls.hpp"
 #include "dusk/ui/ui.hpp"
 
 #include "dusk/imgui/ImGuiConsole.hpp"
-#include "dusk/mod_loader.hpp"
-
 #include <imgui.h>
 
 // Never constructed: only the two empty functions below get called
@@ -88,19 +89,19 @@ bool get_equip_target(int, EquipTarget&) noexcept { return false; }
 void set_control_override(Control, ControlOverride) noexcept {}
 void sync_virtual_input() noexcept {}
 void update_midna_icon_texture(J2DPane*) noexcept {}
+std::string escape(std::string_view text) noexcept { return std::string(text); }
+std::string mod_image_source(const mods::LoadedMod&, std::string_view) { return {}; }
 }  // namespace ui
 
 namespace mods {
-ModLoader& ModLoader::instance() {
-    alignas(16) static char storage[sizeof(ModLoader)];  // An empty list of mods
-    return reinterpret_cast<ModLoader&>(storage);
-}
-void ModLoader::tick() {}
-
 bool camera_run_operators(dCamera_c*) { return false; }
-LoadedMod* mod_from_context(ModContext*) { return nullptr; }
-const LoadedMod* mod_from_context(const ModContext*) { return nullptr; }
-void fail_mod(LoadedMod&, ModResult, std::string_view) {}
+
+namespace queue {
+void remove_by_mod_id(std::string_view) {}
+}  // namespace queue
+namespace updates {
+std::string validate(const UpdatePrecondition&) { return "no updates on the Vita"; }
+}  // namespace updates
 
 namespace svc {
 void save_slot_new(uint32_t) {}

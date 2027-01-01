@@ -35,12 +35,12 @@ Everything is drawn in 960x544, without upscaling. What makes the game faster gi
 
 1. `git submodule update --init extern/aurora extern/borealis`
 2. `git -C extern/aurora apply ../../platforms/vita/patches/aurora.patch`
-3. Put [vitaGL2](https://github.com/nas-t/vitaGL2), commit `511a03a18d` or newer, next to this checkout as `vitaGL2` (or name it in
+3. Put [vitaGL2](https://github.com/nas-t/vitaGL2), commit `8f9c84f` or newer, next to this checkout as `vitaGL2` (or name it in
    `DUSK_VITA_VITAGL`). It is used without changes.
 4. Unpack the dependencies into `../deps` (or `DUSK_VITA_DEPS`), as folders with these names: `abseil` 20240722.0, `cxxopts` 3.3.1,
    `fmt` 12.1.0, `imgui` 1.91.9b-docking, `json` (nlohmann), `miniz` 3.0.2, `picosha2` 1.0.1, `rmlui` f00a0fe, `sdl3` 3.4.10,
    `xxhash` 0.8.3.
-5. Build [vita-shaderc](https://github.com/nas-t/vita-shaderc), commit `a25ccd1` or newer, for the Vita with its `vita/build.py` and
+5. Build [vita-shaderc](https://github.com/nas-t/vita-shaderc), commit `744725d` or newer, for the Vita with its `vita/build.py` and
    name its folder in `DUSK_VITA_SHADERC`.
 6. Set `VITASDK` and run `python platforms/vita/build.py`. The VPK ends up in `../build` (or `DUSK_VITA_BUILD`).
 

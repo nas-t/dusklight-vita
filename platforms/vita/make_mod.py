@@ -86,16 +86,19 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (b.OUT / "rsp").mkdir(exist_ok=True)
 
+    flags = [x for x in b.flags_for("game", Path("x.cpp")) if x != "-DDUSK_BUILDING_GAME=1"] + ["-DDUSK_MOD_FEATURE_GAME=1", *extra, f"-I{folder / 'src'}"]
+    response = out / "flags.rsp"
+    response.write_text("\n".join('"' + x.replace("\\", "/").replace('"', '\\"') + '"' for x in flags))
     objects = []
-    header = ["-include", (b.ROOT / "include/dusk_pch.hpp").as_posix()]
     for source in [*sorted((folder / "src").rglob("*.cpp")), b.ROOT / "sdk/src/game_feature.cpp", HERE / "sdk/mod_start.cpp"]:
-        flags = [x for x in b.flags_for("game", Path("x.cpp")) if x != "-DDUSK_BUILDING_GAME=1"] + ["-DDUSK_MOD_FEATURE_GAME=1", *extra]
-        if source.name != "mod_start.cpp":
-            flags += header
-        response = out / "flags.rsp"
-        response.write_text("\n".join('"' + x.replace("\\", "/").replace('"', '\\"') + '"' for x in flags))
-        objects.append(out / (source.stem + ".o"))
-        run(b.CXX, f"@{response}", f"-I{folder / 'src'}", "-c", source, "-o", objects[-1])
+        obj = out / (source.stem + ".o")
+        dep, stamp = obj.with_suffix(".d"), obj.with_suffix(".cmd")
+        line = [b.CXX, f"@{response}", *([] if source.name == "mod_start.cpp" else ["-include", b.ROOT / "include/dusk_pch.hpp"]), "-c", source, "-o", obj]
+        h = b.digest([*flags, *map(str, line)])
+        if not b.fresh(obj, dep, stamp, h):
+            run(*line, "-MMD", "-MF", dep)
+            stamp.write_text(h)
+        objects.append(obj)
     elf = link(out, objects)
 
     cmake = folder / "CMakeLists.txt"
@@ -116,6 +119,8 @@ def main():
         content["mod.json"] = json.dumps(description, indent=2, ensure_ascii=False).encode()
         for part in ("res", "overlay", "textures"):
             content.update({f.relative_to(folder).as_posix(): f.read_bytes() for f in sorted((folder / part).rglob("*")) if f.is_file()})
+        if (folder / "LICENSE").exists():
+            content["LICENSE"] = (folder / "LICENSE").read_bytes()
     content[ENTRY] = (out / "mod.so").read_bytes()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in content.items():

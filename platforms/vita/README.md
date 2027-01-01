@@ -39,7 +39,7 @@ Everything is drawn in 960x544, without upscaling. What makes the game faster gi
 3. Put [vitaGL2](https://github.com/nas-t/vitaGL2), commit `8f9c84f` or newer, next to this checkout as `vitaGL2` (or name it in
    `DUSK_VITA_VITAGL`). It is used without changes.
 4. Unpack the dependencies into `../deps` (or `DUSK_VITA_DEPS`), as folders with these names: `abseil` 20240722.0, `bcdec` 80859ed, `cxxopts` 3.3.1,
-   `fmt` 12.1.0, `imgui` 1.91.9b-docking, `json` (nlohmann), `miniz` 3.0.2, `picosha2` 1.0.1, `rmlui` f00a0fe, `sdl3` 3.4.10,
+   `fmt` 12.1.0, `imgui` 1.91.9b-docking, `json` (nlohmann), `miniz` 3.0.2, `modern-movement` ee9536b, `picosha2` 1.0.1, `rmlui` f00a0fe, `sdl3` 3.4.10,
    `xxhash` 0.8.3.
 5. Build [vita-shaderc](https://github.com/nas-t/vita-shaderc), commit `744725d` or newer, for the Vita with its `vita/build.py` and
    name its folder in `DUSK_VITA_SHADERC`.
@@ -97,6 +97,10 @@ The port reads the mods of Dusklight: put the `.dusk` file into `ux0:data/duskli
 the settings on the page "PS Vita" and can be turned on and off there. A mod that changes files of the game shows its effect when the
 game loads them the next time. The page has room for 32 mods.
 
+[Modern Movement](https://github.com/delps1001/dusklight-modern-movement) comes with the port and is on at first: Link and the wolf start,
+stop and turn faster, rolls are shorter, and holding the button after a roll makes Link sprint. Turned off on the page "PS Vita", Link moves
+as in the original. A copy in `ux0:data/dusklight/mods` is used instead of the one that comes with the port.
+
 What works:
 
 - `overlay/`: files in place of those on the disc, also single ones inside of an archive
@@ -104,6 +108,27 @@ What works:
   of the Vita does not know BC7, so it is unpacked and needs more memory. With ASTC the original texture stays. Pictures with
   more than 1024 pixels on a side are made smaller.
 - `lib/vita-armv7/mod.so`: program code built for the Vita, see below. The program code for a PC in a mod is ignored.
+
+These mods made of files were tried on the Vita. They are works of other people and do not come with the port: download them from their pages.
+
+- Languages, for the American disc: [Перевод на русский язык](https://twilitrealm.dev/mods/com.zelda64rus.tpru/) by Avatarus,
+  [Hungarian Translation](https://twilitrealm.dev/mods/com.magyarzeldak.hu.tp/) by Mario_D,
+  [Bahasa Indonesia](https://twilitrealm.dev/mods/com.bulankabur.bahasa_indonesia/) by Bulan Kabur
+- Swords and shields: [Fighter's Sword](https://twilitrealm.dev/mods/local.brian.twilight_princess.fighter_s_sword_and_sheath/) by ByTheEightDivines,
+  [ALTTP Master Sword - Blue Glow](https://twilitrealm.dev/mods/local.brian.twilight_princess.alttp_master_sword_blue_glow/) by ByTheEightDivines,
+  [ALTTP Master Sword - No Glow](https://twilitrealm.dev/mods/local.brian.twilight_princess.alttp_master_sword_no_glow/) by ByTheEightDivines,
+  [ALTTP Master Sword - White Glow](https://twilitrealm.dev/mods/local.brian.twilight_princess.alttp_master_sword_white_glow/) by ByTheEightDivines,
+  [Lokomo Master Sword](https://twilitrealm.dev/mods/com.misc_lokomo_master_sword/) by MiscDoods,
+  [Scimitar of Twilight](https://twilitrealm.dev/mods/com.twilitscimitar/) by Saryn_Main,
+  [Hylian Shield](https://twilitrealm.dev/mods/local.brian.twilight_princess.hylian_shield/) by ByTheEightDivines,
+  [Red Shield](https://twilitrealm.dev/mods/local.brian.twilight_princess.red_shield/) by ByTheEightDivines
+- Link and others: [HD Blue Tunic (Gold Stitching)](https://twilitrealm.dev/mods/com.madnessgod.link_blue_tunic/) by MadnessGod,
+  [Lean Link - Show Some Skin](https://twilitrealm.dev/mods/com.madnessgod.bare_legs/) by MadnessGod,
+  [Ordonian Hero](https://twilitrealm.dev/mods/com.ordonhero.zeldartist/) by skilarmbabcock,
+  [Nightwalker Epona](https://twilitrealm.dev/mods/com.i12bp8.nightwalker_epona/) by i12bp8,
+  [Chomp and Chain](https://twilitrealm.dev/mods/com.misc_bow_wow/) by MiscDoods
+
+The [Arabic translation](https://twilitrealm.dev/mods/com.etrd.tp.android/) is readable, but parts of the collection screen are in the wrong place. Mods with Lua scripts do not run.
 
 ### Mods with program code
 
@@ -155,7 +180,8 @@ In the order of how much of the port rests on them:
 7. [HENkaku and taiHEN](https://github.com/henkaku) by Team molecule, who opened the Vita for homebrew
 8. [glslang](https://github.com/KhronosGroup/glslang) and [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) by Khronos and contributors: the front of vita-shaderc
 9. [VitaShell](https://github.com/TheOfficialFloW/VitaShell) by TheFloW and [vitacompanion](https://github.com/devnoname120/vitacompanion) by devnoname120: installing, and testing from the PC
-10. The libraries Abseil, bcdec, cxxopts, {fmt}, Dear ImGui, JSON for Modern C++, libpng, miniz, PicoSHA2, RmlUi, SDL and xxHash
+10. [Modern Movement](https://github.com/delps1001/dusklight-modern-movement) by delps1001: the mod that comes with the port
+11. The libraries Abseil, bcdec, cxxopts, {fmt}, Dear ImGui, JSON for Modern C++, libpng, miniz, PicoSHA2, RmlUi, SDL and xxHash
 
 The port, [vitaGL2](https://github.com/nas-t/vitaGL2) and [vita-shaderc](https://github.com/nas-t/vita-shaderc) are by nas-t, written with Claude. Twilight Princess is a game by Nintendo, who
 have nothing to do with this port.

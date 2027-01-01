@@ -7,6 +7,7 @@ from pathlib import Path
 import mods
 
 TITLE_ID = "DUSKLIGHT"
+MODS = ("modern-movement",)  # Folders in the dependencies with the mods that come with the game
 LIBS = """vitaGL mathneon SceCommonDialog_stub SceGxm_stub SceDisplay_stub
  SceAppMgr_stub SceCtrl_stub SceTouch_stub SceMotion_stub ScePower_stub SceKernelDmacMgr_stub SceSysmodule_stub SceAudio_stub SceRtc_stub
  SceAppUtil_stub SceLibKernel_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceKernelModulemgr_stub png16 z stdc++ m c gcov""".split()
@@ -104,6 +105,12 @@ def pack(b, elf, exported):
     ours = b.VITA / "vsc.bin"  # Shaders of vita-shaderc from the PC
     if ours.exists():
         files.append((ours, "vsc.bin"))
+    for name in MODS:
+        mod = b.OUT / "app_mods" / f"{name}.dusk"
+        mod.parent.mkdir(exist_ok=True)
+        mod.unlink(missing_ok=True)
+        run(sys.executable, b.VITA / "make_mod.py", b.DEPS / name, mod)
+        files.append((mod, f"mods/{name}.dusk"))
     run(b.tool("vita-pack-vpk"), "-s", sfo, "-b", eboot, *(x for f, to in files for x in ("-a", f"{f}={to}")), vpk)
     print(vpk, vpk.stat().st_size)
     return True

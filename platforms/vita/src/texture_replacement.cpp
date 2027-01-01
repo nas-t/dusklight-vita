@@ -8,11 +8,15 @@
 #include "gx/gx.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <strings.h>
 #include <tuple>
+
+#include <psp2/kernel/threadmgr.h>
 
 #define BCDEC_IMPLEMENTATION
 #define BCDEC_STATIC
@@ -49,25 +53,82 @@ std::mutex lock;
 uint64_t nextId = 1;
 std::atomic<int> sourceEntries, pointerEntries;
 
+// The last ones used stay in memory: the game loads Link anew in each area, and a large picture takes more than a second
+constexpr size_t KEPT = 32 * 1024 * 1024;
+std::deque<TextureHandle> kept;
+
+void keep(const TextureHandle& handle) {
+    std::erase(kept, handle);
+    kept.push_back(handle);
+    size_t size = 0;
+    for (size_t i = kept.size(); i-- > 0;) {
+        size += size_t(kept[i]->size.width) * kept[i]->size.height * 16 / 3;  // With the smaller levels, if it is not compressed
+        if (size > KEPT) {
+            kept.erase(kept.begin(), kept.begin() + i + 1);
+            break;
+        }
+    }
+}
+
+// Runs work(from, to) for all rows, divided between the three cores. Everything waits for these pictures.
+template <typename Work>
+void forRows(uint32_t rows, const Work& work) {
+    struct Part {
+        const Work* work;
+        uint32_t from, to;
+    };
+    constexpr uint32_t CORES = 3;
+    SceUID threads[CORES - 1];
+    for (uint32_t i = 1; i < CORES; i++) {
+        Part part{&work, rows * i / CORES, rows * (i + 1) / CORES};
+        threads[i - 1] = rows < 64 ? -1 : sceKernelCreateThread("pictures", [](SceSize, void* data) {
+            const Part part = *static_cast<Part*>(data);
+            (*part.work)(part.from, part.to);
+            return 0;
+        }, sceKernelGetThreadCurrentPriority(), 64 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+        if (threads[i - 1] < 0) {
+            work(part.from, part.to);
+        } else {
+            sceKernelStartThread(threads[i - 1], sizeof(part), &part);
+        }
+    }
+    work(0, rows / CORES);
+    for (SceUID thread : threads) {
+        if (thread >= 0) {
+            sceKernelWaitThreadEnd(thread, nullptr, nullptr);
+            sceKernelDeleteThread(thread);
+        }
+    }
+}
+
 // Half as wide and high, as RGBA8
 std::vector<uint8_t> half(const std::vector<uint8_t>& in, uint32_t width, uint32_t height) {
     const uint32_t w = std::max(width / 2, 1u), h = std::max(height / 2, 1u);
     std::vector<uint8_t> out(size_t(w) * h * 4);
-    for (uint32_t y = 0; y < h; y++) {
-        const uint8_t* a = &in[size_t(std::min(y * 2, height - 1)) * width * 4];
-        const uint8_t* b = &in[size_t(std::min(y * 2 + 1, height - 1)) * width * 4];
-        for (uint32_t x = 0; x < w; x++) {
-            const uint32_t l = std::min(x * 2, width - 1) * 4, r = std::min(x * 2 + 1, width - 1) * 4;
-            // Colors count as much as they can be seen, or transparent ones would shine through at the edges
-            const uint32_t weight[4] = {a[l + 3] + 1u, a[r + 3] + 1u, b[l + 3] + 1u, b[r + 3] + 1u};
-            const uint32_t sum = weight[0] + weight[1] + weight[2] + weight[3];
-            uint8_t* o = &out[(size_t(y) * w + x) * 4];
-            for (int i = 0; i < 3; i++) {
-                o[i] = (a[l + i] * weight[0] + a[r + i] * weight[1] + b[l + i] * weight[2] + b[r + i] * weight[3] + sum / 2) / sum;
+    // The CPU cannot divide. Rounded up, a product with these gives the same for all sums that are possible here.
+    static const auto inverse = [] {
+        std::array<uint32_t, 4 * 256 + 1> table{};
+        for (uint32_t i = 4; i < table.size(); i++) table[i] = uint32_t(((1ull << 32) + i - 1) / i);
+        return table;
+    }();
+    forRows(h, [&](uint32_t from, uint32_t to) {
+        for (uint32_t y = from; y < to; y++) {
+            const uint8_t* a = &in[size_t(std::min(y * 2, height - 1)) * width * 4];
+            const uint8_t* b = &in[size_t(std::min(y * 2 + 1, height - 1)) * width * 4];
+            for (uint32_t x = 0; x < w; x++) {
+                const uint32_t l = std::min(x * 2, width - 1) * 4, r = std::min(x * 2 + 1, width - 1) * 4;
+                // Colors count as much as they can be seen, or transparent ones would shine through at the edges
+                const uint32_t weight[4] = {a[l + 3] + 1u, a[r + 3] + 1u, b[l + 3] + 1u, b[r + 3] + 1u};
+                const uint32_t sum = weight[0] + weight[1] + weight[2] + weight[3];
+                uint8_t* o = &out[(size_t(y) * w + x) * 4];
+                for (int i = 0; i < 3; i++) {
+                    const uint32_t color = a[l + i] * weight[0] + a[r + i] * weight[1] + b[l + i] * weight[2] + b[r + i] * weight[3] + sum / 2;
+                    o[i] = uint64_t(color) * inverse[sum] >> 32;
+                }
+                o[3] = (a[l + 3] + a[r + 3] + b[l + 3] + b[r + 3] + 2) / 4;
             }
-            o[3] = (a[l + 3] + a[r + 3] + b[l + 3] + b[r + 3] + 2) / 4;
         }
-    }
+    });
     return out;
 }
 
@@ -91,15 +152,19 @@ TextureHandle uploadRgba(std::vector<uint8_t> pixels, uint32_t width, uint32_t h
 // The GPU of the Vita does not know BC7
 std::vector<uint8_t> fromBc7(const uint8_t* data, uint32_t width, uint32_t height) {
     std::vector<uint8_t> out(size_t(width) * height * 4);
-    for (uint32_t y = 0; y < height; y += 4) {
-        for (uint32_t x = 0; x < width; x += 4, data += 16) {
-            uint8_t block[4 * 4 * 4];
-            bcdec_bc7(data, block, 16);
-            for (uint32_t row = 0; row < std::min(4u, height - y); row++) {
-                memcpy(&out[(size_t(y + row) * width + x) * 4], block + row * 16, std::min(4u, width - x) * 4);
+    const uint32_t blocks = (width + 3) / 4;
+    forRows((height + 3) / 4, [&](uint32_t from, uint32_t to) {
+        for (uint32_t y = from * 4; y < std::min(to * 4, height); y += 4) {
+            const uint8_t* in = data + size_t(y / 4) * blocks * 16;
+            for (uint32_t x = 0; x < width; x += 4, in += 16) {
+                uint8_t block[4 * 4 * 4];
+                bcdec_bc7(in, block, 16);
+                for (uint32_t row = 0; row < std::min(4u, height - y); row++) {
+                    memcpy(&out[(size_t(y + row) * width + x) * 4], block + row * 16, std::min(4u, width - x) * 4);
+                }
             }
         }
-    }
+    });
     return out;
 }
 
@@ -145,15 +210,18 @@ TextureHandle load(const Entry& entry) {
         Log.error("{} cannot be read", entry.path);
         return {};
     }
+    const uint64_t read = vita::micros();
     const bool png = strcasecmp(entry.path.c_str() + entry.path.size() - 4, ".png") == 0;
     const auto picture = png ? png::parse_png_bytes({bytes.data(), bytes.size()}) : dds::parse_dds_bytes({bytes.data(), bytes.size()});
+    const uint64_t unpacked = vita::micros();
     TextureHandle handle;
     if (picture) {
         handle = png ? uploadRgba({picture->data.data(), picture->data.data() + picture->data.size()}, picture->width, picture->height)
                      : uploadDds(*picture);
     }
     if (handle) {
-        Log.debug("{}: {}x{} in {} ms", entry.path, picture->width, picture->height, (vita::micros() - start) / 1000);
+        Log.debug("{}: {}x{} in {} ms, {} ms for reading and {} ms for unpacking", entry.path, picture->width, picture->height,
+                  (vita::micros() - start) / 1000, (read - start) / 1000, (unpacked - read) / 1000);
     } else {
         Log.error("{}: the Vita cannot show this picture", entry.path);
     }
@@ -182,6 +250,7 @@ std::optional<texture_replacement::ReplacementResult> find(const ReplacementKey&
     if (!handle) {
         return std::nullopt;
     }
+    keep(handle);
     return texture_replacement::ReplacementResult{std::move(handle), best->id};
 }
 
@@ -306,6 +375,7 @@ void unregister_replacement(const ReplacementRegistration& registration) {
     if (it->second.empty()) {
         entries.erase(it);
     }
+    kept.clear();
     gx::clear_static_texture_cache();
 }
 

@@ -438,7 +438,7 @@ void runGame() {
 void initMods() {
     sceIoMkdir(DATA_DIR "/mods", 0777);
     auto& loader = dusk::mods::ModLoader::instance();
-    loader.set_search_dirs({{.path = DATA_DIR "/mods"}});
+    loader.set_search_dirs({{.path = DATA_DIR "/mods"}, {.path = "app0:mods"}});  // The latter come with the game
     loader.set_cache_dir(DATA_DIR "/mod_cache");
     loader.init();
 }

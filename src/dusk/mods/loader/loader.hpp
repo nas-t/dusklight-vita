@@ -15,6 +15,11 @@ inline path absolute(const path& p, std::error_code& error) {
     error.clear();
     return p;
 }
+// By their numbers all files are the same one
+inline bool equivalent(const path& a, const path& b, std::error_code& error) {
+    error.clear();
+    return a == b;
+}
 }  // namespace dusk::mods::vita_filesystem
 #endif
 

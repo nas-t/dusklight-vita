@@ -73,7 +73,7 @@ def inc():
             AURORA / "include/dolphin", AURORA / "include", ROOT / "sdk/include", ROOT / "src", ROOT / "extern",
             ROOT / "extern/borealis/include", ROOT / "libs/freeverb/include", OUT / "gen",
             DEPS / "fmt/include", DEPS / "xxhash", DEPS / "abseil", DEPS / "json/include", DEPS / "json/single_include",
-            DEPS / "sdl3/include", DEPS / "imgui", DEPS / "cxxopts/include", DEPS / "picosha2", DEPS / "miniz", DEPS / "rmlui/Include"]
+            DEPS / "sdl3/include", DEPS / "imgui", DEPS / "cxxopts/include", DEPS / "picosha2", DEPS / "bcdec", DEPS / "miniz", DEPS / "rmlui/Include"]
 
 
 def shaderc_library():

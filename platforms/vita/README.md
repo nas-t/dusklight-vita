@@ -38,7 +38,7 @@ Everything is drawn in 960x544, without upscaling. What makes the game faster gi
 2. `git -C extern/aurora apply ../../platforms/vita/patches/aurora.patch`
 3. Put [vitaGL2](https://github.com/nas-t/vitaGL2), commit `8f9c84f` or newer, next to this checkout as `vitaGL2` (or name it in
    `DUSK_VITA_VITAGL`). It is used without changes.
-4. Unpack the dependencies into `../deps` (or `DUSK_VITA_DEPS`), as folders with these names: `abseil` 20240722.0, `cxxopts` 3.3.1,
+4. Unpack the dependencies into `../deps` (or `DUSK_VITA_DEPS`), as folders with these names: `abseil` 20240722.0, `bcdec` 80859ed, `cxxopts` 3.3.1,
    `fmt` 12.1.0, `imgui` 1.91.9b-docking, `json` (nlohmann), `miniz` 3.0.2, `picosha2` 1.0.1, `rmlui` f00a0fe, `sdl3` 3.4.10,
    `xxhash` 0.8.3.
 5. Build [vita-shaderc](https://github.com/nas-t/vita-shaderc), commit `744725d` or newer, for the Vita with its `vita/build.py` and
@@ -95,13 +95,14 @@ does, and `fps=0` then goes up to 60 pictures per second where possible. The log
 
 The port reads the mods of Dusklight: put the `.dusk` file into `ux0:data/dusklight/mods` and start the game. Installed mods are listed below
 the settings on the page "PS Vita" and can be turned on and off there. A mod that changes files of the game shows its effect when the
-game loads them the next time.
+game loads them the next time. The page has room for 32 mods.
 
 What works:
 
 - `overlay/`: files in place of those on the disc, also single ones inside of an archive
-- `textures/`: pictures in place of textures, with the names Dolphin gives them. PNG, and DDS with BC1, BC3 or RGBA8. The GPU of the Vita
-  does not know BC7 and ASTC: then the original texture stays. Pictures with more than 1024 pixels on a side are made smaller.
+- `textures/`: pictures in place of textures, with the names Dolphin gives them. PNG, and DDS with BC1, BC3, BC7 or RGBA8. The GPU
+  of the Vita does not know BC7, so it is unpacked and needs more memory. With ASTC the original texture stays. Pictures with
+  more than 1024 pixels on a side are made smaller.
 - `lib/vita-armv7/mod.so`: program code built for the Vita, see below. The program code for a PC in a mod is ignored.
 
 ### Mods with program code
@@ -154,7 +155,7 @@ In the order of how much of the port rests on them:
 7. [HENkaku and taiHEN](https://github.com/henkaku) by Team molecule, who opened the Vita for homebrew
 8. [glslang](https://github.com/KhronosGroup/glslang) and [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) by Khronos and contributors: the front of vita-shaderc
 9. [VitaShell](https://github.com/TheOfficialFloW/VitaShell) by TheFloW and [vitacompanion](https://github.com/devnoname120/vitacompanion) by devnoname120: installing, and testing from the PC
-10. The libraries Abseil, cxxopts, {fmt}, Dear ImGui, JSON for Modern C++, libpng, miniz, PicoSHA2, RmlUi, SDL and xxHash
+10. The libraries Abseil, bcdec, cxxopts, {fmt}, Dear ImGui, JSON for Modern C++, libpng, miniz, PicoSHA2, RmlUi, SDL and xxHash
 
 The port, [vitaGL2](https://github.com/nas-t/vitaGL2) and [vita-shaderc](https://github.com/nas-t/vita-shaderc) are by nas-t, written with Claude. Twilight Princess is a game by Nintendo, who
 have nothing to do with this port.

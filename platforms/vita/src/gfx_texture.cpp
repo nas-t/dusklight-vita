@@ -408,9 +408,9 @@ namespace aurora::gfx {
 using namespace vita;
 
 uint64_t calc_texture_size(wgpu::TextureFormat format, uint32_t width, uint32_t height, uint32_t mips) noexcept {
-    const bool bc3 = format == W::BC3RGBAUnorm, blocks = bc3 || format == W::BC1RGBAUnorm;
-    const uint32_t bits = format == W::R8Unorm || bc3 ? 8 : format == W::RG8Unorm ? 16 : blocks ? 4 : 32;
-    if (format > W::BC3RGBAUnorm) {
+    const bool large = format == W::BC3RGBAUnorm || format == W::BC7RGBAUnorm, blocks = large || format == W::BC1RGBAUnorm;
+    const uint32_t bits = format == W::R8Unorm || large ? 8 : format == W::RG8Unorm ? 16 : blocks ? 4 : 32;
+    if (format > W::BC3RGBAUnorm && !large) {
         return 0;  // Of a file with something the Vita does not know
     }
     uint64_t total = 0;

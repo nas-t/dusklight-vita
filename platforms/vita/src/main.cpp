@@ -526,7 +526,10 @@ static const std::vector<dusk::mods::LoadedMod*>& sortedMods() {
 int modCount() { return int(sortedMods().size()); }
 
 void modName(int mod, char* name, unsigned size) {
-    const std::string& text = sortedMods()[mod]->metadata.name;
+    const auto& metadata = sortedMods()[mod]->metadata;
+    // Without the letters of a name like a Russian one the ID says more
+    const bool known = std::none_of(metadata.name.begin(), metadata.name.end(), [](char c) { return uint8_t(c) >= 0xC4; });
+    const std::string& text = known ? metadata.name : metadata.id;
     unsigned n = 0;
     for (size_t i = 0; i < text.size() && n + 1 < size; i++) {
         const uint8_t c = text[i];
@@ -534,8 +537,6 @@ void modName(int mod, char* name, unsigned size) {
             name[n++] = char(c);
         } else if ((c == 0xC2 || c == 0xC3) && i + 1 < text.size()) {  // Two bytes of UTF-8, one in the game
             name[n++] = char((c & 3) << 6 | (text[++i] & 0x3F));
-        } else if (c >= 0xC0) {
-            name[n++] = '?';
         }
     }
     name[n] = 0;

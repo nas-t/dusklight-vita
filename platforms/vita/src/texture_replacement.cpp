@@ -14,6 +14,10 @@
 #include <strings.h>
 #include <tuple>
 
+#define BCDEC_IMPLEMENTATION
+#define BCDEC_STATIC
+#include "bcdec.h"
+
 namespace aurora::gfx {
 using namespace aurora::texture;
 using W = wgpu::TextureFormat;
@@ -84,6 +88,21 @@ TextureHandle uploadRgba(std::vector<uint8_t> pixels, uint32_t width, uint32_t h
     return new_static_texture_2d(width, height, mips, GX_TF_RGBA8_PC, {all.data(), all.size()}, false, nullptr);
 }
 
+// The GPU of the Vita does not know BC7
+std::vector<uint8_t> fromBc7(const uint8_t* data, uint32_t width, uint32_t height) {
+    std::vector<uint8_t> out(size_t(width) * height * 4);
+    for (uint32_t y = 0; y < height; y += 4) {
+        for (uint32_t x = 0; x < width; x += 4, data += 16) {
+            uint8_t block[4 * 4 * 4];
+            bcdec_bc7(data, block, 16);
+            for (uint32_t row = 0; row < std::min(4u, height - y); row++) {
+                memcpy(&out[(size_t(y + row) * width + x) * 4], block + row * 16, std::min(4u, width - x) * 4);
+            }
+        }
+    }
+    return out;
+}
+
 TextureHandle uploadDds(const ConvertedTexture& dds) {
     const uint8_t* data = dds.data.data();
     size_t size = dds.data.size();
@@ -108,6 +127,9 @@ TextureHandle uploadDds(const ConvertedTexture& dds) {
     }
     if (dds.format == W::BC3RGBAUnorm) {
         return vita::newBc3Texture(width, height, mips, data);
+    }
+    if (dds.format == W::BC7RGBAUnorm) {
+        return uploadRgba(fromBc7(data, width, height), width, height);
     }
     return {};
 }

@@ -2035,6 +2035,7 @@ void copyLater(bool now, bool distances) {
 }  // namespace vita
 
 namespace aurora::gfx {
+bool uses_reversed_z() noexcept { return gx::UseReversedZ; }  // For what mods learn about the camera
 void resolve_pass_into(TextureHandle texture, ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth,
                        Vec4<float> clearColorValue, float clearDepthValue, GXTexFmt format, GXPixelFmt pixelFormat) {
     flushDraws();

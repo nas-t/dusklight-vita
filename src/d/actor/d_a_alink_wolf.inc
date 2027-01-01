@@ -669,7 +669,7 @@ BOOL daAlink_c::checkWolfSlowDash() {
     return field_0x2fc7 == 1 || field_0x2fc7 == 3 || mGroundCode == 11;
 }
 
-void daAlink_c::setSpeedAndAngleWolf() {
+MOD_HOOK void daAlink_c::setSpeedAndAngleWolf() {
     f32 speed = 0.0f;
 
     f32 acceleration;
@@ -3512,7 +3512,7 @@ int daAlink_c::procWolfStepMove() {
     return 1;
 }
 
-int daAlink_c::procWolfSlipInit() {
+MOD_HOOK int daAlink_c::procWolfSlipInit() {
     commonProcInit(PROC_WOLF_SLIP);
     setSingleAnimeWolfParam(WANM_SLIP, &mpHIO->mWolf.mWlMove.m.mSlipAnm);
 
@@ -3528,7 +3528,7 @@ int daAlink_c::procWolfSlipInit() {
     return 1;
 }
 
-int daAlink_c::procWolfSlip() {
+MOD_HOOK int daAlink_c::procWolfSlip() {
     daPy_frameCtrl_c* frameCtrl_p = mUnderFrameCtrl;
 
     field_0x2f99 = 5;
@@ -3564,7 +3564,7 @@ int daAlink_c::procWolfSlip() {
     return 1;
 }
 
-int daAlink_c::procWolfSlipTurnInit(int param_0) {
+MOD_HOOK int daAlink_c::procWolfSlipTurnInit(int param_0) {
     if (!commonProcInitNotSameProc(PROC_WOLF_SLIP_TURN)) {
         return 0;
     }
@@ -3626,7 +3626,7 @@ int daAlink_c::procWolfSlipTurn() {
     return 1;
 }
 
-int daAlink_c::procWolfSlipTurnLandInit() {
+MOD_HOOK int daAlink_c::procWolfSlipTurnLandInit() {
     commonProcInit(PROC_WOLF_SLIP_TURN_LAND);
 
     daPy_frameCtrl_c* frameCtrl = mUnderFrameCtrl;

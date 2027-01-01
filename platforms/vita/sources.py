@@ -9,8 +9,9 @@ SKIP = re.compile(r"src/dusk/(ui/|imgui/|mods/|livesplit|discord|iso_validate|da
 # Of the mods: queues for items and the message flow, which the game itself uses, the loader, and the services it has on the Vita
 KEEP = tuple(f"src/dusk/mods/{n}.cpp" for n in (
     "item_actor", "item_checks", "item_gives", "log_buffer", "loader/bundle_disk", "loader/bundle_zip", "loader/context", "loader/depgraph",
-    "loader/loader", "loader/manifest", "loader/natives", "loader/packages", "svc/config", "svc/flow", "svc/game", "svc/hook", "svc/host",
-    "svc/id_allocator", "svc/log", "svc/overlay", "svc/registry", "svc/resource", "svc/texture"))
+    "loader/loader", "loader/manifest", "loader/natives", "loader/packages", "svc/actor", "svc/camera", "svc/config", "svc/flow", "svc/game",
+    "svc/hook", "svc/host", "svc/id_allocator", "svc/interp", "svc/item", "svc/log", "svc/overlay", "svc/registry", "svc/resource", "svc/save",
+    "svc/stage", "svc/texture"))
 
 
 def lists(root):

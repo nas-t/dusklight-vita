@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import mods
+
 TITLE_ID = "DUSKLIGHT"
 LIBS = """vitaGL mathneon SceCommonDialog_stub SceGxm_stub SceDisplay_stub
  SceAppMgr_stub SceCtrl_stub SceTouch_stub SceMotion_stub ScePower_stub SceKernelDmacMgr_stub SceSysmodule_stub SceAudio_stub SceRtc_stub
@@ -43,6 +45,10 @@ def link(b, groups, pad=0):
         objs += [b.OUT / "obj" / g / (re.sub(r"[/\\:]", "_", b.rel(s)) + ".o") for s in files]
     rsp = b.OUT / "link.rsp"
     rsp.write_text("\n".join('"' + str(o).replace("\\", "/") + '"' for o in objs))
+    functions, variables = mods.exports(b)
+    tables = b.OUT / "mods.S"
+    count = b.OUT / "gates.txt"
+    tables.write_text(mods.gates(int(count.read_text()) if count.exists() else 64) + mods.export_table(functions, variables))
     elf = b.OUT / "dusklight.elf"
     padding = b.OUT / "pad.S"
     padding.write_text(f'.section .text.vita_pad,"ax"\n.global vita_pad\nvita_pad: .space {pad + 4}\n')
@@ -50,7 +56,7 @@ def link(b, groups, pad=0):
     order = b.OUT / "order.t"
     hot = (b.VITA / "hot.txt").read_text().splitlines() if (b.VITA / "hot.txt").exists() else []
     order.write_text(".text : {\n" + "\n".join(f"*(.text.hot.{x.split()[0]} .text.{x.split()[0]})" for x in hot) + "\n}\n")
-    r = b.run([b.CXX, "-Wl,-q", padding, *(["-Wl,--section-ordering-file," + str(order)] if hot else []), "-Wl,--undefined=vita_pad", "-Wl,--gc-sections", "-Wl,--no-enum-size-warning", "-Wl,-z,nocopyreloc", "-Wl,-Map," + str(b.OUT / "dusklight.map"),
+    r = b.run([b.CXX, "-Wl,-q", padding, tables, *(["-Wl,--section-ordering-file," + str(order)] if hot else []), "-Wl,--undefined=vita_pad", "-Wl,--undefined=dusk_export_nids", *("-Wl,-u," + x for x in mods.KEEP), "-Wl,--gc-sections", "-Wl,--no-enum-size-warning", "-Wl,-z,nocopyreloc", "-Wl,-Map," + str(b.OUT / "dusklight.map"),
                "@" + str(rsp), "-L" + str(vgl), "-Wl,--whole-archive", "-lpthread", "-Wl,--no-whole-archive",
                b.shaderc_library(), "-Wl,--start-group", *("-l" + x for x in LIBS), "-Wl,--end-group", "-o", elf])
     (b.OUT / "link.log").write_text(r.stderr, encoding="utf-8")
@@ -65,14 +71,17 @@ def link(b, groups, pad=0):
         rest = [x for x in r.stderr.splitlines() if "undefined reference" not in x and "in function" not in x]
         print("\n".join(rest[:30]))
         sys.exit(1)
+    symbols = mods.finish(b, elf, functions, variables)
+    if not symbols:
+        return link(b, groups, pad)
     # vita-elf-create crashes when what it appends to the code segment crosses a multiple of 64 KB
-    if not pack(b, elf):
+    if not pack(b, elf, (functions, variables, symbols)):
         if pad:
             sys.exit("vita-elf-create failed")
         link(b, groups, 16384)
 
 
-def pack(b, elf):
+def pack(b, elf, exported):
     def run(*line):
         r = b.run(line)
         if r.returncode:
@@ -81,14 +90,17 @@ def pack(b, elf):
     velf, eboot, sfo, vpk = (b.OUT / n for n in ("dusklight.velf", "eboot.bin", "param.sfo", "dusklight.vpk"))
     stripped = b.OUT / "dusklight.stripped.elf"
     run(b.tool("arm-vita-eabi-strip"), "-g", elf, "-o", stripped)
-    r = b.run([b.tool("vita-elf-create"), stripped, velf])
+    (b.OUT / "exports.yml").write_text(mods.DESCRIPTION)
+    r = b.run([b.tool("vita-elf-create"), "-e", b.OUT / "exports.yml", stripped, velf])
     if r.returncode:
         print("vita-elf-create:", r.returncode, r.stdout, r.stderr)
         return False
+    mods.enter_exports(velf, *exported)
     # -at: 0x12800000 not needed; ATTRIBUTE2 12 asks for the extended memory budget
     run(b.tool("vita-make-fself"), "-c", velf, eboot)
     run(b.tool("vita-mksfoex"), "-s", f"TITLE_ID={TITLE_ID}", "-d", "ATTRIBUTE2=12", "-s", "APP_VER=01.00", "Dusklight", sfo)
     files = [(f, "sce_sys/" + str(f.relative_to(b.VITA / "sce_sys")).replace("\\", "/")) for f in sorted((b.VITA / "sce_sys").rglob("*")) if f.is_file()]
+    files.append((b.OUT / "symbols.bin", "symbols.bin"))  # Names of functions for mods
     ours = b.VITA / "vsc.bin"  # Shaders of vita-shaderc from the PC
     if ours.exists():
         files.append((ours, "vsc.bin"))

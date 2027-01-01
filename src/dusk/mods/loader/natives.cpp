@@ -71,6 +71,9 @@ static constexpr std::string_view k_nativePlatform = "linux-x86"sv;
 static constexpr std::string_view k_nativePlatform = ""sv;
 #endif
 static constexpr std::string_view k_nativeLibName = "mod.so"sv;
+#elif defined(__vita__)
+static constexpr std::string_view k_nativePlatform = "vita-armv7"sv;
+static constexpr std::string_view k_nativeLibName = "mod.so"sv;
 #else
 static constexpr std::string_view k_nativePlatform = ""sv;
 static constexpr std::string_view k_nativeLibName = ""sv;

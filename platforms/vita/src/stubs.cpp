@@ -1,4 +1,4 @@
-// Parts of the PC version that the Vita does not have: RmlUi, Dear ImGui, mouse, and of the mods what belongs to native code
+// Parts of the PC version that the Vita does not have: RmlUi, Dear ImGui, mouse
 #include "platform.hpp"
 
 #include <dolphin/types.h>
@@ -94,8 +94,6 @@ std::string mod_image_source(const mods::LoadedMod&, std::string_view) { return 
 }  // namespace ui
 
 namespace mods {
-bool camera_run_operators(dCamera_c*) { return false; }
-
 namespace queue {
 void remove_by_mod_id(std::string_view) {}
 }  // namespace queue
@@ -104,21 +102,6 @@ std::string validate(const UpdatePrecondition&) { return "no updates on the Vita
 }  // namespace updates
 
 namespace svc {
-void save_slot_new(uint32_t) {}
-void save_slot_loaded(uint32_t) {}
-void save_slot_written(uint32_t) {}
-void save_slot_copied(uint32_t, uint32_t) {}
-void save_slot_erased(uint32_t) {}
-void save_no_slot() {}
-bool stage_apply_actor_edits(void*, void*, size_t, int8_t) { return true; }
-void stage_create_new_actors(int8_t, void (*)(void*, const void*, size_t), void*) {}
-
-namespace actor_impl {
-process_profile_definition* get_profile_from_proc_name(s16) { return nullptr; }
-dStage_objectNameInf* get_stageinfo_from_full_name(const std::string&) { return nullptr; }
-const char* get_full_name_from_proc_name(s16) { return ""; }
-}  // namespace actor_impl
-
 namespace audio_res::bst {
 std::shared_ptr<SoundTableReplacementSlot> get_override_for(JAISoundID) { return {}; }
 std::shared_ptr<SoundEffectReplacementSlot> get_override_for_se(JAISoundID) { return {}; }

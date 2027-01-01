@@ -224,6 +224,18 @@ void* resolve_import_thunk(void* addr) {
         }
         break;
     }
+#elif defined(__vita__)
+    // What a mod has as address of a function of the game: `movw ip, #low; movt ip, #high; bx ip`, written by the system
+    if ((reinterpret_cast<uintptr_t>(addr) & 3) == 0) {
+        uint32_t insn[3];
+        std::memcpy(insn, addr, sizeof(insn));
+        if ((insn[0] & 0xFFF0F000u) == 0xE300C000u && (insn[1] & 0xFFF0F000u) == 0xE340C000u &&
+            insn[2] == 0xE12FFF1Cu)
+        {
+            const auto half = [](uint32_t i) { return ((i >> 4) & 0xF000u) | (i & 0xFFFu); };
+            addr = reinterpret_cast<void*>(half(insn[1]) << 16 | half(insn[0]));
+        }
+    }
 #endif
     return addr;
 }

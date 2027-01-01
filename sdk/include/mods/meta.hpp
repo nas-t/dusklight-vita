@@ -182,6 +182,13 @@ consteval ModMetaHeader make_header() {
  * match the byte-view structs in api.h.
  */
 
+#ifdef __vita__
+// Pointers have 4 bytes there. The loader looks for the names behind the record, which ends at a multiple of 8
+#define MOD_META_NAMES alignas(8)
+#else
+#define MOD_META_NAMES
+#endif
+
 template <class F>
 struct HookFnRecord {
     ModMetaRecord rec;
@@ -199,7 +206,7 @@ struct HookMemRecord {
         unsigned char raw[MOD_META_HOOK_MEM_CAPACITY];
     } pmf;
     void* resolved;
-    char names[N];
+    MOD_META_NAMES char names[N];
 };
 
 template <size_t N>
@@ -208,7 +215,7 @@ struct HookMemExtRecord {
     uint32_t pmfSize;
     ModMetaHookMemMaterializeFn materialize;
     void* resolved;
-    char names[N];
+    MOD_META_NAMES char names[N];
 };
 
 template <size_t N>
@@ -216,7 +223,7 @@ struct HookNameRecord {
     ModMetaRecord rec;
     uint32_t reserved;
     void* resolved;
-    char name[N];
+    MOD_META_NAMES char name[N];
 };
 
 template <size_t N>

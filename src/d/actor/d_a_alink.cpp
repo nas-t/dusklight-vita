@@ -5,6 +5,7 @@
 
 #include "d/dolzel.h" // IWYU pragma: keep
 
+#include "helpers/mod_hook.h"
 #include "d/actor/d_a_alink.h"
 #include "JSystem/J2DGraph/J2DAnmLoader.h"
 #include "JSystem/J3DGraphBase/J3DMaterial.h"
@@ -7078,7 +7079,7 @@ void daAlink_c::commonDoubleAnime(J3DAnmTransform* i_underBck1, J3DAnmTransform*
     field_0x2f8c = param_7;
 }
 
-int daAlink_c::setDoubleAnime(f32 i_blendRate, f32 i_anmSpeedA, f32 i_anmSpeedB,
+MOD_HOOK int daAlink_c::setDoubleAnime(f32 i_blendRate, f32 i_anmSpeedA, f32 i_anmSpeedB,
                               daAlink_c::daAlink_ANM i_anmA, daAlink_c::daAlink_ANM i_anmB,
                               int param_5, f32 i_morf) {
 #if DEBUG
@@ -7231,7 +7232,7 @@ int daAlink_c::setSingleAnimeBaseSpeed(daAlink_c::daAlink_ANM i_anmID, f32 i_spe
     return setSingleAnime(i_anmID, i_speed, 0.0f, -1, i_morf);
 }
 
-int daAlink_c::setSingleAnime(daAlink_c::daAlink_ANM i_anmID, f32 i_speed, f32 i_start, s16 i_end,
+MOD_HOOK int daAlink_c::setSingleAnime(daAlink_c::daAlink_ANM i_anmID, f32 i_speed, f32 i_start, s16 i_end,
                               f32 i_morf) {
     J3DAnmTransform* under_bck;
     J3DAnmTransform* upper_bck;
@@ -10008,7 +10009,7 @@ f32 daAlink_c::getStickAngleDistanceRate() {
     return rate;
 }
 
-void daAlink_c::setSpeedAndAngleNormal() {
+MOD_HOOK void daAlink_c::setSpeedAndAngleNormal() {
     bool var_r26 = false;
 
     if ((mLinkAcch.ChkWallHit() || field_0x30fc != 0) && !checkMagneBootsOn()) {
@@ -12212,7 +12213,7 @@ BOOL daAlink_c::checkItemChangeFromButton() {
     return 0;
 }
 
-BOOL daAlink_c::checkNextActionFromButton() {
+MOD_HOOK BOOL daAlink_c::checkNextActionFromButton() {
     if (checkItemChangeAutoAction()) {
         return 1;
     }
@@ -12323,7 +12324,7 @@ int daAlink_c::commonCheckNextAction(int param_0) {
     }
 }
 
-int daAlink_c::checkNextAction(int param_0) {
+MOD_HOOK int daAlink_c::checkNextAction(int param_0) {
     f32 prev_maxSpeed = mMaxSpeed;
 
     if (checkDeadAction(1)) {
@@ -15772,7 +15773,7 @@ int daAlink_c::procAtnActorMove() {
     return 1;
 }
 
-int daAlink_c::procWaitTurnInit() {
+MOD_HOOK int daAlink_c::procWaitTurnInit() {
     if (!commonProcInitNotSameProc(PROC_WAIT_TURN)) {
         return 0;
     }
@@ -16226,7 +16227,7 @@ int daAlink_c::procFrontRollInit() {
     return 1;
 }
 
-int daAlink_c::procFrontRoll() {
+MOD_HOOK int daAlink_c::procFrontRoll() {
     daPy_frameCtrl_c* frameCtrl_p = mUnderFrameCtrl;
     onEndResetFlg0(ERFLG0_UNK_8000000);
 
@@ -16686,7 +16687,7 @@ int daAlink_c::procBackJumpLand() {
     return 1;
 }
 
-int daAlink_c::procSlipInit() {
+MOD_HOOK int daAlink_c::procSlipInit() {
     commonProcInit(PROC_SLIP);
     setSingleAnimeParam(ANM_SLIP, &mpHIO->mMove.m.mSlideAnm);
     mNormalSpeed = speedF * mpHIO->mMove.m.mSlideSpeed;

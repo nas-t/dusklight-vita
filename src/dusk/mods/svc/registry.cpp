@@ -267,6 +267,8 @@ void ModLoader::init_services() {
 #ifdef __vita__
             &svc::g_hostModule, &svc::g_logModule, &svc::g_resourceModule, &svc::g_hookModule,
             &svc::g_overlayModule, &svc::g_textureModule, &svc::g_configModule, &svc::g_gameModule,
+            &svc::g_interpModule, &svc::g_cameraModule, &svc::g_saveModule,
+            &svc::g_stageModule, &svc::g_itemModule, &svc::g_flowModule, &svc::g_actorModule,
 #else
             &svc::g_hostModule,
             &svc::g_logModule,

@@ -13,6 +13,7 @@ No game data is included. The game needs a disc image of your own.
 | --- | --- |
 | `src/` | Renderer, threads, input, sound, disc access, log, button symbols, mods |
 | `build.py`, `package.py`, `sources.py` | Build without CMake, packs the VPK |
+| `make_mod.py`, `mods.py`, `sdk/` | Builds mods with program code, connects them with the game |
 | `vsc.bin` | The shaders seen so far, translated with [vita-shaderc](https://github.com/nas-t/vita-shaderc) |
 | `hot.txt` | Functions that are laid out next to each other in the program |
 | `patches/aurora.patch` | Changes to the submodule `extern/aurora`, has to be applied before building |
@@ -96,13 +97,35 @@ The port reads the mods of Dusklight: put the `.dusk` file into `ux0:data/duskli
 the settings on the page "PS Vita" and can be turned on and off there. A mod that changes files of the game shows its effect when the
 game loads them the next time.
 
-What works are mods made of files:
+What works:
 
 - `overlay/`: files in place of those on the disc, also single ones inside of an archive
 - `textures/`: pictures in place of textures, with the names Dolphin gives them. PNG, and DDS with BC1, BC3 or RGBA8. The GPU of the Vita
   does not know BC7 and ASTC: then the original texture stays. Pictures with more than 1024 pixels on a side are made smaller.
+- `lib/vita-armv7/mod.so`: program code built for the Vita, see below. The program code for a PC in a mod is ignored.
 
-Mods with program code for a PC do not work on the Vita.
+### Mods with program code
+
+The same source as for a PC can be built for the Vita. Build the game first (see "Building"), then:
+
+```
+python platforms/vita/make_mod.py FOLDER_OF_THE_MOD [OUTPUT.dusk] [-I FOLDER] [-D NAME=VALUE]
+```
+
+If `OUTPUT.dusk` exists, the code for the Vita is added to it, so that one file serves PC and Vita. The system connects
+mod and game by the names of functions and data when it loads the mod. So a mod usually also runs with a newer build of the game, but has to
+be built again when the classes it uses have changed. It is a normal module of the system and needs no kernel plugin.
+
+- Services there are: host, log, resource, hook, overlay, texture, config, game, interp, camera, save, stage, item, flow and actor. Those
+  for windows, files and drawing with WebGPU (ui, file, gfx and so on) are missing:
+  a mod that requires one of them does not start.
+- All global functions and data of the game can be used, except what the compiler has built into other functions everywhere. Add such names
+  to `KEEP` in `mods.py`.
+- Hooks: the code of a program cannot be changed on the Vita while it runs. So only functions marked with `MOD_HOOK`
+  (`include/helpers/mod_hook.h`) can be hooked. This costs a little time at each call, so only what known mods need is marked. To make
+  another function available, put `MOD_HOOK` in front of it and build the game again.
+
+`mods.py` explains how the connection works.
 
 ## Saved games
 

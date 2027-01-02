@@ -76,8 +76,9 @@ void logWrite(int level, const char* module, const char* text, size_t length) {
         n = sizeof(line) - 1;
     }
     sceClibPrintf("%s", line);
-    // A message in every frame must not fill the memory card
-    if (sFile >= 0 && (sWritten < 4 * 1024 * 1024 || level >= 5)) {
+    // A message in every frame must not fill the memory card. After hours of play there is still room for warnings and errors
+    const unsigned limit = (level >= 3 ? 5 : 4) * 1024 * 1024;
+    if (sFile >= 0 && (sWritten < limit || level >= 5)) {
         for (;;) {
             sceKernelLockMutex(sLock, 1, nullptr);
             const bool fits = sUsed[sCurrent] + n <= sizeof(sBuffers[0]);
